@@ -599,6 +599,7 @@ class TestFunctions(BaseTestWithPrepare):
         port_node_from: int = port_node_0,
         port_node_to: int = port_node_1,
         lock_value: int = 16,
+        wait_timeout: int = 240,
     ) -> None:
         logger.info(
             f"---------- Test {coin_from.name} ({port_node_from}) to {coin_to.name} ({port_node_to}) follower recovers coin b lock tx"
@@ -665,7 +666,7 @@ class TestFunctions(BaseTestWithPrepare):
             BidStates.XMR_SWAP_FAILED_REFUNDED,
             port_follower,
             BidStates.XMR_SWAP_FAILED_REFUNDED,
-            240,
+            wait_timeout,
         )
         rv = post_json_api(
             port_leader,

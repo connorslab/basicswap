@@ -126,6 +126,12 @@ class CertPinStore:
 
 
 DEFAULT_ELECTRUM_SERVERS = {
+    "bitcoinblake2b": [
+        {"host": "electrum.lazarus-xbt.xyz", "port": 50002, "ssl": True},
+        {"host": "pool.paperclip-xbt.xyz", "port": 50002, "ssl": True},
+        {"host": "fulcrum.kilombino.com", "port": 17717, "ssl": True},
+        {"host": "electrum.bitcoinxor.org", "port": 50002, "ssl": True},
+    ],
     "bitcoin": [
         {"host": "bitcoin.stackwallet.com", "port": 50002, "ssl": True},
         {"host": "electrum.blockstream.info", "port": 50002, "ssl": True},
@@ -767,6 +773,11 @@ class ElectrumServer:
         max_servers: int = 1,
     ):
         self._coin_name = coin_name
+        self._connection_class = ElectrumConnection
+        if coin_name in ("bitcoinblake2b", "bitcoinblake2b-regtest"):
+            from basicswap.interface.xbt.electrum import XBTElectrumConnection
+
+            self._connection_class = XBTElectrumConnection
         self._log = log
         self._max_servers = max(1, int(max_servers))
         self._extra_connections = {}
@@ -886,7 +897,7 @@ class ElectrumServer:
     def _try_connect_server(self, server) -> bool:
         try:
             start_time = time.time()
-            conn = ElectrumConnection(
+            conn = self._connection_class(
                 server["host"],
                 server["port"],
                 server.get("ssl", True),
@@ -1082,7 +1093,7 @@ class ElectrumServer:
 
     def _open_extra(self, server):
         key = self._get_server_key(server)
-        conn = ElectrumConnection(
+        conn = self._connection_class(
             server["host"],
             server["port"],
             server.get("ssl", True),
@@ -1700,7 +1711,7 @@ class ElectrumServer:
 
     def ping_server(self, host, port, ssl=True, timeout=5):
         try:
-            test_conn = ElectrumConnection(
+            test_conn = self._connection_class(
                 host,
                 port,
                 ssl,

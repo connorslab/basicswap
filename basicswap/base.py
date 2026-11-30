@@ -429,7 +429,9 @@ class BaseApp(DBMethods):
         args = [
             command_cli,
         ]
-        if self.chain != "mainnet":
+        if coin_type == Coins.XBT and self.chain == "testnet":
+            args.append("-testnet4")
+        elif self.chain != "mainnet":
             args.append("-" + self.chain)
         args.append("-datadir=" + datadir)
         args += shlex.split(params)

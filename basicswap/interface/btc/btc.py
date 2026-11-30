@@ -542,6 +542,14 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                 self._backend.getBlockHeight()
                 return
             raise ValueError(f"No electrum backend available for {self.coin_name()}")
+        if (
+            self.coin_type() == Coins.BTC
+            and self._sc is not None
+            and self._sc.getChainClientSettings(Coins.XBT).get("connection_type")
+            in ("rpc", "electrum")
+            and "blake2b" in self.rpc("getdeploymentinfo")
+        ):
+            raise ValueError("BTC wallet RPC is connected to Bitcoin Blake2b")
         self.rpc_wallet("getwalletinfo" if with_wallet else "getblockchaininfo")
 
     def getDaemonVersion(self):
@@ -1590,6 +1598,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             ek.set_seed(seed)
             return hash160(ek.encode_p())
 
+        return self.getRPCSeedHash(seed)
+
+    def getRPCSeedHash(self, seed: bytes) -> bytes:
         if self._use_descriptors:
             ek = ExtKeyPair()
             ek.set_seed(seed)
@@ -2303,6 +2314,11 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
 
         return True
 
+    swap_sighash_type = SIGHASH_ALL
+
+    def swapSignatureHash(self, script, tx, input_n, value):
+        return SegwitV0SignatureHash(script, tx, input_n, self.swap_sighash_type, value)
+
     def signTx(
         self,
         key_bytes: bytes,
@@ -2312,10 +2328,11 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value: int,
     ) -> bytes:
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
-            prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
-        )
+        sig_hash = self.swapSignatureHash(prevout_script, tx, input_n, prevout_value)
 
+        return self._signDigest(key_bytes, sig_hash)
+
+    def _signDigest(self, key_bytes, sig_hash):
         eck = PrivateKey(key_bytes)
         for i in range(10000):
             # Grind for low-R value
@@ -2326,7 +2343,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                 nonce = (ffi.NULL, ffi.new("unsigned char [32]", extra_entropy))
             sig = eck.sign(sig_hash, hasher=None, custom_nonce=nonce)
             if len(sig) < 71:
-                return sig + bytes((SIGHASH_ALL,))
+                return sig + bytes((self.swap_sighash_type,))
         raise RuntimeError("sign failed.")
 
     def signTxOtVES(
@@ -2339,9 +2356,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value: int,
     ) -> bytes:
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
-            prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
-        )
+        sig_hash = self.swapSignatureHash(prevout_script, tx, input_n, prevout_value)
 
         return ecdsaotves_enc_sign(key_sign, pubkey_encrypt, sig_hash)
 
@@ -2356,13 +2371,11 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_value,
     ):
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
-            prevout_script, tx, input_n, SIGHASH_ALL, prevout_value
-        )
+        sig_hash = self.swapSignatureHash(prevout_script, tx, input_n, prevout_value)
         return ecdsaotves_enc_verify(Ks, Ke, sig_hash, ct)
 
     def decryptOtVES(self, k: bytes, esig: bytes) -> bytes:
-        return ecdsaotves_dec_sig(k, esig) + bytes((SIGHASH_ALL,))
+        return ecdsaotves_dec_sig(k, esig) + bytes((self.swap_sighash_type,))
 
     def recoverEncKey(self, esig, sig, K):
         return ecdsaotves_rec_enc_key(K, esig, sig[:-1])  # Strip sighash type
@@ -2381,13 +2394,11 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         if isinstance(sig, bytes) is False or len(sig) < 1:
             return False
         sig_hash_type = sig[-1]
-        if sig_hash_type != SIGHASH_ALL:
+        if sig_hash_type != self.swap_sighash_type:
             return False
 
         tx = self.loadTx(tx_bytes)
-        sig_hash = SegwitV0SignatureHash(
-            prevout_script, tx, input_n, sig_hash_type, prevout_value
-        )
+        sig_hash = self.swapSignatureHash(prevout_script, tx, input_n, prevout_value)
 
         pubkey = PublicKey(K)
         return pubkey.verify(sig[:-1], sig_hash, hasher=None)
@@ -2965,11 +2976,14 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             if "expected unspent output" not in str(e):
                 raise
 
+    def signRawTransactionWithWallet(self, tx_hex: str) -> dict:
+        return self.rpc_wallet("signrawtransactionwithwallet", [tx_hex])
+
     def signTxWithWallet(self, tx: bytes) -> bytes:
         if self.useBackend():
             return self._signTxWithWalletElectrum(tx)
 
-        rv = self.rpc_wallet("signrawtransactionwithwallet", [tx.hex()])
+        rv = self.signRawTransactionWithWallet(tx.hex())
         ensure(
             rv.get("complete", False),
             "Wallet could not sign tx: {}".format(rv.get("errors", "")),
@@ -3047,7 +3061,10 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                                 "address",
                                 prev_out["scriptPubKey"].get("addresses", [None])[0],
                             )
-                            value = int(prev_out.get("value", 0) * 100000000)
+                            if self.coin_type() == Coins.XBT:
+                                value = self.make_int(str(prev_out["value"]))
+                            else:
+                                value = int(prev_out.get("value", 0) * 100000000)
                             utxos.append(
                                 {
                                     "address": addr,
@@ -3057,6 +3074,8 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                                 }
                             )
 
+        if self.coin_type() == Coins.XBT:
+            self.checkWalletInputs(parsed_tx, utxos)
         for i, (vin, utxo) in enumerate(zip(parsed_tx.vin, utxos)):
             address = utxo.get("address")
             if not address:
@@ -3106,9 +3125,12 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             script_code = CScript(
                 [OP_DUP, OP_HASH160, expected_pkh, OP_EQUALVERIFY, OP_CHECKSIG]
             )
-            value = utxo.get("value", 0)
-
-            sig = self.signTx(priv_key, tx, i, script_code, value)
+            if self.coin_type() == Coins.XBT:
+                digest = self.walletSignatureHash(parsed_tx, i, script_code, utxos)
+                sig = self._signDigest(priv_key, digest)
+            else:
+                value = utxo.get("value", 0)
+                sig = self.signTx(priv_key, tx, i, script_code, value)
 
             parsed_tx.wit.vtxinwit.append(CTxInWitness())
             parsed_tx.wit.vtxinwit[i].scriptWitness.stack = [sig, pubkey]
@@ -4632,7 +4654,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             signed = self.signTxWithWallet(bytes.fromhex(txn_funded))
             return signed.hex()
 
-        return self.rpc_wallet("signrawtransactionwithwallet", [txn_funded])["hex"]
+        return self.signRawTransactionWithWallet(txn_funded)["hex"]
 
     def getBlockWithTxns(self, block_hash: str):
         if self._connection_type == "electrum":

@@ -174,8 +174,17 @@ class ElectrumBackend(WalletBackend):
         coin_name_map = {
             Coins.BTC: "bitcoin",
             Coins.LTC: "litecoin",
+            Coins.XBT: (
+                "bitcoinblake2b" if chain == "mainnet" else f"bitcoinblake2b-{chain}"
+            ),
         }
         coin_name = coin_name_map.get(coin_type, "bitcoin")
+
+        if coin_type == Coins.XBT and chain != "mainnet":
+            if chain != "regtest" or not (clearnet_servers or onion_servers):
+                raise ValueError(
+                    "XBT Electrum supports mainnet or an explicit regtest server"
+                )
 
         self._host = "localhost"
         self._port = 50002
@@ -208,10 +217,14 @@ class ElectrumBackend(WalletBackend):
 
         self._max_batch_size = 5
         self._background_mode = False
+        self._raw_tx_details = None
         self._txid_fn = None
 
     def setBackgroundMode(self, enabled: bool):
         self._background_mode = enabled
+
+    def setRawTransactionDecoder(self, decoder) -> None:
+        self._raw_tx_details = decoder
 
     def setTxidFunction(self, txid_fn) -> None:
         self._txid_fn = txid_fn
@@ -483,10 +496,16 @@ class ElectrumBackend(WalletBackend):
         try:
             tx_info = self._call("blockchain.transaction.get", [txid, True])
         except Exception:
+            tx_info = None
+        return self._transactionDetails(txid, tx_info)
+
+    def _transactionDetails(self, txid, response):
+        if response and not self._txMatches(txid, response):
             return None
-        if tx_info and not self._txMatches(txid, tx_info):
-            return None
-        return tx_info
+        if isinstance(response, dict) or self._raw_tx_details is None:
+            return response
+        raw = response or self.getTransactionRaw(txid)
+        return self._raw_tx_details(txid, raw) if raw else None
 
     def getTransactionRaw(self, txid: str) -> str | None:
         try:
@@ -535,8 +554,7 @@ class ElectrumBackend(WalletBackend):
                 calls = [("blockchain.transaction.get", [txid, True]) for txid in chunk]
                 responses = self._call_batch(calls)
                 for txid, tx_info in zip(chunk, responses):
-                    if tx_info and not self._txMatches(txid, tx_info):
-                        tx_info = None
+                    tx_info = self._transactionDetails(txid, tx_info)
                     result[txid] = tx_info if tx_info else None
                     self._cacheConfirmedTx(txid, tx_info)
             except Exception as e:

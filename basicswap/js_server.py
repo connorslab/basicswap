@@ -2344,7 +2344,7 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
         except ValueError:
             coin_type = getCoinType(coin_str)
 
-    electrum_supported = ["bitcoin", "litecoin"]
+    electrum_supported = ["bitcoin", "litecoin", "bitcoinblake2b"]
     coin_name = chainparams.get(coin_type, {}).get("name", "").lower()
     if coin_name not in electrum_supported:
         return bytes(
@@ -2376,13 +2376,18 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
                     srv["online"] = latency is not None
     else:
         try:
-            from .interface.electrumx import ElectrumServer
+            if coin_type == Coins.XBT:
+                from .interface.xbt.electrum import discovery_server
 
-            temp_server = ElectrumServer(
-                coin_name,
-                log=swap_client.log,
-                cert_pins=swap_client.getElectrumCertPins(),
-            )
+                temp_server = discovery_server(swap_client)
+            else:
+                from .interface.electrumx import ElectrumServer
+
+                temp_server = ElectrumServer(
+                    coin_name,
+                    log=swap_client.log,
+                    cert_pins=swap_client.getElectrumCertPins(),
+                )
             temp_server.connect()
             current_server = temp_server.get_current_server_info()
             discovered_servers = temp_server.discover_peers()

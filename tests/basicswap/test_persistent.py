@@ -74,6 +74,7 @@ from tests.basicswap.util.harness import (
     prepare_nodes,
 )
 from basicswap.interface.dcr.rpc import callrpc as callrpc_dcr
+from basicswap.interface.xbt.core import XBT_RPC_PORT
 import basicswap.bin.run as runSystem
 
 test_path = os.path.expanduser(TEST_PATH)
@@ -129,7 +130,7 @@ def calldcrrpc(
 
 def make_rpc_func(base_rpc_port, auth_template, default_wallet=None):
 
-    def rpc_func(node_id, method, params=None, wallet=None):
+    def rpc_func(node_id, method, params=None, wallet=None, timeout=None):
         auth = auth_template.format(node_id)
         return callrpc(
             base_rpc_port + node_id,
@@ -137,6 +138,7 @@ def make_rpc_func(base_rpc_port, auth_template, default_wallet=None):
             method,
             params,
             wallet if wallet is not None else default_wallet,
+            timeout=timeout,
         )
 
     return rpc_func
@@ -145,6 +147,8 @@ def make_rpc_func(base_rpc_port, auth_template, default_wallet=None):
 def updateThread(cls):
     while not cls.delay_event.is_set():
         try:
+            if cls.xbt_addr is not None:
+                cls.callxbtrpc(0, "generatetoaddress", [1, cls.xbt_addr])
             if cls.btc_addr is not None:
                 cls.callbtcrpc(0, "generatetoaddress", [1, cls.btc_addr])
             if cls.ltc_addr is not None:
@@ -314,7 +318,12 @@ def start_processes(self):
         num_blocks: int = 500  # Mine enough to activate segwit
         if self.callbtcrpc(0, "getblockcount") < num_blocks:
             logging.info(f"Mining {num_blocks} Bitcoin blocks to {self.btc_addr}")
-            self.callbtcrpc(0, "generatetoaddress", [num_blocks, self.btc_addr])
+            self.callbtcrpc(
+                0,
+                "generatetoaddress",
+                [num_blocks, self.btc_addr],
+                timeout=120 if "bitcoinblake2b" in self.test_coins_list else None,
+            )
         logging.info("BTC blocks: {}".format(self.callbtcrpc(0, "getblockcount")))
 
     if "litecoin" in self.test_coins_list:
@@ -481,6 +490,26 @@ def start_processes(self):
                 0, "generatetoaddress", [num_blocks - have_blocks, self.doge_addr]
             )
 
+    if "bitcoinblake2b" in self.test_coins_list:
+        self.callxbtrpc = make_rpc_func(
+            XBT_RPC_PORT + PORT_OFS,
+            "test_xbt_{0}:test_xbt_pwd_{0}",
+            default_wallet="bsx_wallet",
+        )
+        self.xbt_addr = self.callxbtrpc(0, "getnewaddress", ["mining_addr", "bech32"])
+        num_blocks = 150
+        have_blocks = self.callxbtrpc(0, "getblockcount")
+        if have_blocks < num_blocks:
+            logging.info(
+                f"Mining {num_blocks - have_blocks} XBT blocks to {self.xbt_addr}"
+            )
+            self.callxbtrpc(
+                0,
+                "generatetoaddress",
+                [num_blocks - have_blocks, self.xbt_addr],
+                timeout=120,
+            )
+
     if "namecoin" in self.test_coins_list:
         self.callnmcrpc = make_rpc_func(
             NAMECOIN_RPC_PORT_BASE + PORT_OFS,
@@ -625,6 +654,7 @@ class BaseTestWithPrepare(unittest.TestCase):
     processes = []
     anvil = None
     btc_addr = None
+    xbt_addr = None
     ltc_addr = None
     dcr_addr = "SsppG7KLiH52NC7iJmUVGVq89FLS83E5vho"
     dcr_acc = None

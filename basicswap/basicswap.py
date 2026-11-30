@@ -571,6 +571,13 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         extra_opts={},
     ):
         super().__init__(data_dir, settings, chain, log_name)
+        xbt_settings = settings.get("chainclients", {}).get("bitcoinblake2b")
+        if xbt_settings is not None and xbt_settings.get("coin_id") != int(Coins.XBT):
+            raise ValueError(
+                "Incompatible Bitcoin Blake2b configuration. Use your original "
+                "BasicSwap version with this data directory. For a new XBT wallet, "
+                "run basicswap-prepare in a separate data directory."
+            )
 
         v = __version__.split(".")
         self._version = struct.pack(">HHH", int(v[0]), int(v[1]), int(v[2]))
@@ -733,6 +740,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         self.balance_only_coins = (Coins.LTC_MWEB,)
         self.scriptless_coins = scriptless_coins
         self.adaptor_swap_only_coins = self.scriptless_coins + (
+            Coins.XBT,
             Coins.PART_BLIND,
             Coins.BCH,
         )
@@ -1361,6 +1369,16 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 self._initElectrumBackend(coin, interface)
 
             return interface
+        elif coin == Coins.XBT:
+            from .interface.xbt.xbt import XBTInterface
+
+            interface = XBTInterface(self.coin_clients[coin], self.chain, self)
+            if self.coin_clients[coin].get("connection_type") == "electrum":
+                ensure(
+                    self._initElectrumBackend(coin, interface),
+                    "XBT Electrum setup failed",
+                )
+            return interface
         elif coin == Coins.BCH:
             from .interface.bch.bch import BCHInterface
 
@@ -1452,6 +1470,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 "bitcoincash",
             ):
                 pidfilename += "d"
+            elif coin == Coins.XBT:
+                pidfilename = "bitcoind"
 
             pidfilepath = os.path.join(
                 self.getChainDatadirPath(coin), pidfilename + ".pid"
@@ -3029,7 +3049,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     )
                     tx.vin.append(CTxIn(outpoint, b"", 0xFFFFFFFF))
 
-                output_script = self.ci(coin_type).getDestForAddress(rpc_address)
+                ci = self.ci(coin_type)
+                output_script = ci.getDestForAddress(rpc_address)
                 tx.vout.append(CTxOut(send_amount, output_script))
 
                 from basicswap.contrib.test_framework.messages import (
@@ -3061,12 +3082,17 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                         [OP_DUP, OP_HASH160, pubkey_hash, OP_EQUALVERIFY, OP_CHECKSIG]
                     )
 
-                    sighash = SegwitV0SignatureHash(
-                        script_code, tx, i, SIGHASH_ALL, u["value"]
-                    )
+                    sighash_type = SIGHASH_ALL
+                    if coin_type == Coins.XBT:
+                        sighash_type = ci.swap_sighash_type
+                        sighash = ci.walletSignatureHash(tx, i, script_code, utxos)
+                    else:
+                        sighash = SegwitV0SignatureHash(
+                            script_code, tx, i, sighash_type, u["value"]
+                        )
 
                     signature = privkey.sign(sighash, hasher=None)
-                    signature_der = signature + bytes([SIGHASH_ALL])
+                    signature_der = signature + bytes([sighash_type])
 
                     witness = CTxInWitness()
                     witness.scriptWitness = CScriptWitness()
@@ -3255,7 +3281,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 return {"error": f"Failed to create transaction: {e}"}
 
             try:
-                signed = ci.rpc_wallet("signrawtransactionwithwallet", [raw_tx])
+                signed = ci.signRawTransactionWithWallet(raw_tx)
                 if not signed.get("complete"):
                     return {"error": "Failed to sign transaction"}
                 txid = ci.rpc_wallet("sendrawtransaction", [signed["hex"]])
@@ -3523,7 +3549,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             legacy_root_hash = ci.getSeedHash(root_key, 20)
             self.setStringKV(key_str, legacy_root_hash.hex(), cursor)
 
-        if coin_type in (Coins.LTC, Coins.BTC):
+        if coin_type in (Coins.LTC, Coins.BTC, Coins.XBT):
             from basicswap.contrib.test_framework.script import hash160
             from basicswap.util.extkey import ExtKeyPair
 
@@ -3531,7 +3557,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             ek.set_seed(root_key)
             electrum_seed_id = hash160(ek.encode_p()).hex()
 
-            rpc_seed_id = ci.getAddressHashFromKey(root_key)[::-1].hex()
+            if coin_type == Coins.XBT:
+                rpc_seed_id = ci.getRPCSeedHash(root_key).hex()
+            else:
+                rpc_seed_id = ci.getAddressHashFromKey(root_key)[::-1].hex()
 
             if seed_id.hex() == electrum_seed_id:
                 alt_seed_id = rpc_seed_id
@@ -5564,7 +5593,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         if ci.checkExpectedSeed(expect_seedid):
             ci.setWalletSeedWarning(False)
             return True
-        if c in (Coins.DCR, Coins.LTC, Coins.BTC):
+        if c in (Coins.DCR, Coins.LTC, Coins.BTC, Coins.XBT):
             alt_seedid = self.getStringKV(
                 "main_wallet_seedid_alt_" + ci.coin_name().lower()
             )
@@ -5573,7 +5602,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 return True
 
             _, is_locked = self.getLockedState()
-            if not is_locked and c in (Coins.LTC, Coins.BTC):
+            if not is_locked and c in (Coins.LTC, Coins.BTC, Coins.XBT):
                 try:
                     from basicswap.contrib.test_framework.script import hash160
                     from basicswap.util.extkey import ExtKeyPair
@@ -5583,7 +5612,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     ek = ExtKeyPair()
                     ek.set_seed(root_key)
                     electrum_seedid = hash160(ek.encode_p()).hex()
-                    rpc_seedid = ci.getAddressHashFromKey(root_key)[::-1].hex()
+                    if c == Coins.XBT:
+                        rpc_seedid = ci.getRPCSeedHash(root_key).hex()
+                    else:
+                        rpc_seedid = ci.getAddressHashFromKey(root_key)[::-1].hex()
 
                     self.log.debug(
                         f"checkWalletSeed {ci.coin_name()}: computed electrum={electrum_seedid[:16]}..., rpc={rpc_seedid[:16]}..."

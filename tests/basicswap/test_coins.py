@@ -65,6 +65,7 @@ from tests.basicswap.test_persistent import (
     PORT_OFS,
 )
 from tests.basicswap.util.mnemonics import mnemonics
+from tests.basicswap.util import xbt
 
 logger = logging.getLogger()
 
@@ -376,6 +377,19 @@ class Test(TestFunctions):
             if wallets_password is not None:
                 os.environ.pop("WALLET_ENCRYPTION_PWD", None)
 
+    def test_xbt_fork(self):
+        if {self.test_coin_a, self.test_coin_b} != {Coins.XBT, Coins.BTC}:
+            self.skipTest("Requires both Bitcoin Core and Bitcoin Knots")
+        for network, option in (("mainnet", []), ("testnet", ["-testnet4"])):
+            with self.subTest(network=network):
+                xbt.check_bootstrap(self, network, option)
+        xbt.check_common_output(self.delay_event)
+
+    def test_xbt_wallet_signatures(self):
+        if Coins.XBT not in (self.test_coin_a, self.test_coin_b):
+            self.skipTest("Requires a Bitcoin Knots wallet")
+        xbt.check_wallet_signatures(type(self).callxbtrpc)
+
     def test_01_full_swap_xmr(self):
         prepare_balance(
             self.delay_event,
@@ -411,6 +425,10 @@ class Test(TestFunctions):
         )
         if self.isEvmPair():
             return self.do_test_evm_claim_after_timeout1()
+        # Leave time for the follower to retry after the XBT lock reaches depth 3.
+        pair = (self.test_coin_a, self.test_coin_b)
+        if Coins.XBT in pair:
+            return self.do_test_03_follower_recover_a_lock_tx(*pair, lock_value=30)
         self.do_test_03_follower_recover_a_lock_tx(self.test_coin_a, self.test_coin_b)
 
     def test_04_follower_recover_b_lock_tx(self):
@@ -424,6 +442,14 @@ class Test(TestFunctions):
         )
         if self.isEvmPair():
             return self.do_test_evm_follower_recovers_after_refund()
+        # Allow the three-confirmation XBT lock and the Monero wallet refresh
+        # to complete before the accelerated regtest chain reaches refund height.
+        pair = (self.test_coin_a, self.test_coin_b)
+        if Coins.XBT in pair:
+            lock_value = 75 if Coins.XMR in pair else 30
+            return self.do_test_04_follower_recover_b_lock_tx(
+                *pair, lock_value=lock_value, wait_timeout=max(240, 8 * lock_value)
+            )
         self.do_test_04_follower_recover_b_lock_tx(self.test_coin_a, self.test_coin_b)
 
     def test_set_destination(self):
@@ -506,6 +532,8 @@ class Test(TestFunctions):
     def test_06_preselect_bid_inputs(self):
         self.requireAdaptorPair()
         coin_from, coin_to = (self.test_coin_a, self.test_coin_b)
+        if (coin_from, coin_to) == (Coins.XBT, Coins.XMR):
+            self.skipTest("Monero selects its own inputs for the scriptless lock")
         port_node_from, port_node_to = (self.port_node_0, self.port_node_1)
         logger.info(
             f"---------- Test {coin_from.name} ({port_node_from}) to {coin_to.name} ({port_node_to}) Preselected bid inputs"

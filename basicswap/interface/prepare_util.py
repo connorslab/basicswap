@@ -522,7 +522,9 @@ class CoinPrepareModule(ReleasePrepareModule):
         if os.path.exists(core_conf_path):
             exitWithError(f"{core_conf_path} exists")
         with open(core_conf_path, "w") as fp:
-            if chain != "mainnet":
+            if self.name == "bitcoinblake2b" and chain == "testnet":
+                fp.write("testnet4=1\n[testnet4]\n\n")
+            elif chain != "mainnet":
                 fp.write(chain + "=1\n")
                 if chain == "testnet":
                     fp.write("[test]\n\n")

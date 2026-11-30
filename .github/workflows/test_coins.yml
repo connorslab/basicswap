@@ -72,6 +72,7 @@ jobs:
             dash) add_entry test_dash dash;;
             firo) add_entry test_firo firo;;
             bch) add_entry test_bch bitcoincash;;
+            xbt) add_entry test_xbt bitcoinblake2b;;
             doge) add_entry test_doge dogecoin;;
             eth) add_entry test_eth ethereum;;
             *)
@@ -99,7 +100,7 @@ jobs:
             exit 1
           fi
           if [ "$TEST_COINS" = "all" ]; then
-            TEST_COINS="part,ltc,dcr,nmc,wow,pivx,dash,firo,bch,doge,eth"
+            TEST_COINS="part,ltc,dcr,nmc,wow,pivx,dash,firo,bch,doge,eth,xbt"
           fi
           IFS=','
           for c in $TEST_COINS; do

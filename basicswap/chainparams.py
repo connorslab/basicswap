@@ -9,6 +9,7 @@ from enum import IntEnum
 
 from basicswap.interface.part.chainparams import params as part_params
 from basicswap.interface.btc.chainparams import params as btc_params
+from basicswap.interface.xbt.chainparams import params as xbt_params
 from basicswap.interface.ltc.chainparams import params as ltc_params
 from basicswap.interface.doge.chainparams import params as doge_params
 from basicswap.interface.dcr.chainparams import params as dcr_params
@@ -46,6 +47,7 @@ class Coins(IntEnum):
     ETH = 19
     STABLE = 20
     ARC = 21
+    XBT = 22
 
 
 class Fiat(IntEnum):
@@ -70,6 +72,7 @@ evm_contract_coins = (Coins.ETH, Coins.STABLE, Coins.ARC)
 chainparams = {
     Coins.PART: part_params,
     Coins.BTC: btc_params,
+    Coins.XBT: xbt_params,
     Coins.LTC: ltc_params,
     Coins.DCR: dcr_params,
     Coins.NMC: nmc_params,
