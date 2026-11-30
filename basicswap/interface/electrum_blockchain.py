@@ -13,6 +13,7 @@ import os
 import stat
 import subprocess
 import threading
+from binascii import unhexlify
 from hashlib import sha256
 from pathlib import Path
 
@@ -105,6 +106,8 @@ def ensure_sparse_file(file_path: Path, log=None) -> None:
 
 
 def serialize_header(header_dict: dict) -> bytes:
+    if "wire_header" in header_dict:
+        return header_dict["wire_header"]
     s = (
         int.to_bytes(header_dict["version"], length=4, byteorder="little", signed=False)
         + bytes.fromhex(header_dict["prev_block_hash"])[::-1]
@@ -141,6 +144,8 @@ def deserialize_header(s: bytes, height: int) -> dict:
 def hash_header(header: dict | None) -> str:
     if header is None:
         return "0" * 64
+    if "blake2b_hash" in header:
+        return header["blake2b_hash"]
     if header.get("prev_block_hash") is None:
         header["prev_block_hash"] = "00" * 32
     return hash_raw_header(serialize_header(header))
@@ -171,6 +176,44 @@ class HeaderNet:
         self.TARGET_TIMESPAN = target_timespan
         self.pow_hash_header = pow_hash_header
         self.timestamp_before_chunk = timestamp_before_chunk
+
+    decode_header = staticmethod(deserialize_header)
+    request_batch_size = MAX_NUM_HEADERS_PER_REQUEST
+    no_retargeting = False
+
+    def offset(self, height: int) -> int:
+        return height * HEADER_SIZE
+
+    def height_at_offset(self, offset: int) -> int:
+        return offset // HEADER_SIZE
+
+    def header_size(self, height: int) -> int:
+        return self.offset(height + 1) - self.offset(height)
+
+    def split_headers(self, data, start):
+        pos = 0
+        while pos < len(data):
+            end = pos + self.header_size(start)
+            if end > len(data):
+                raise InvalidHeader("Incomplete header")
+            yield data[pos:end]
+            pos = end
+            start += 1
+
+    def unpack_headers(self, response: dict, start: int) -> list[bytes]:
+        raw = response.get("hex")
+        if not isinstance(raw, str):
+            raise RequestCorrupted("block.headers reply lacks hex")
+        expected = self.offset(start + response["count"]) - self.offset(start)
+        if len(raw) != 2 * expected:
+            raise RequestCorrupted("inconsistent chunk hex and count")
+        return list(self.split_headers(unhexlify(raw), start))
+
+    def expected_target(self, height: int, epoch_target: int) -> int:
+        return epoch_target
+
+    def work_boundaries(self, start: int, end: int) -> tuple[int, ...]:
+        return (start, end)
 
     def max_checkpoint(self) -> int:
         return max(0, len(self.CHECKPOINTS) * CHUNK_SIZE - 1)
@@ -263,7 +306,7 @@ class BlockchainManager:
     def _init_headers_file_for_best_chain(self):
         b = self.get_best_chain()
         filename = b.path()
-        length = HEADER_SIZE * len(self.net.CHECKPOINTS) * CHUNK_SIZE
+        length = self.net.offset(len(self.net.CHECKPOINTS) * CHUNK_SIZE)
         if not filename.exists() or filename.stat().st_size < length:
             with open(filename, "wb") as f:
                 if length > 0:
@@ -410,7 +453,14 @@ class Blockchain:
     @with_lock
     def update_size(self) -> None:
         p = self.path()
-        self._size = os.path.getsize(p) // HEADER_SIZE if p.exists() else 0
+        self._size = (
+            self.net.height_at_offset(
+                self.net.offset(self.forkpoint) + p.stat().st_size
+            )
+            - self.forkpoint
+            if p.exists()
+            else 0
+        )
 
     def verify_header(
         self,
@@ -433,6 +483,7 @@ class Blockchain:
             )
         if self.net.TESTNET:
             return
+        target = self.net.expected_target(header["block_height"], target)
         bits = self.target_to_bits(target)
         if bits != header.get("bits"):
             raise InvalidHeader("bits mismatch: %s vs %s" % (bits, header.get("bits")))
@@ -444,7 +495,8 @@ class Blockchain:
             )
 
     def verify_chunk(self, index: int, data: bytes) -> None:
-        num = len(data) // HEADER_SIZE
+        headers = list(self.net.split_headers(data, index * CHUNK_SIZE))
+        num = len(headers)
         # Only a full chunk ends at the checkpoint hash that authenticates it
         if index < len(self.checkpoints) and num != CHUNK_SIZE:
             raise InvalidHeader(
@@ -453,14 +505,13 @@ class Blockchain:
         start_height = index * CHUNK_SIZE
         prev_hash = self.get_hash(start_height - 1)
         target = self.get_target(index - 1)
-        for i in range(num):
+        for i, raw_header in enumerate(headers):
             height = start_height + i
             try:
                 expected_header_hash = self.get_hash(height)
             except MissingHeader:
                 expected_header_hash = None
-            raw_header = data[i * HEADER_SIZE : (i + 1) * HEADER_SIZE]
-            header = deserialize_header(raw_header, index * CHUNK_SIZE + i)
+            header = self.net.decode_header(raw_header, height)
             self.verify_header(header, prev_hash, target, expected_header_hash)
             prev_hash = hash_header(header)
 
@@ -484,8 +535,7 @@ class Blockchain:
             main_chain.save_chunk(index, chunk)
             return
 
-        delta_height = index * CHUNK_SIZE - self.forkpoint
-        delta_bytes = delta_height * HEADER_SIZE
+        delta_bytes = self.file_offset(index * CHUNK_SIZE)
         if delta_bytes < 0:
             chunk = chunk[-delta_bytes:]
             delta_bytes = 0
@@ -515,7 +565,6 @@ class Blockchain:
         if self.parent.get_chainwork() >= self.get_chainwork():
             return False
         self.bc_mgr.log.info(f"swapping {self.forkpoint} {self.parent.forkpoint}")
-        parent_branch_size = self.parent.height() - self.forkpoint + 1
         forkpoint = self.forkpoint
         parent = self.parent
         child_old_id = self.get_id()
@@ -530,15 +579,20 @@ class Blockchain:
             f"should be at lower height than children's ({forkpoint})"
         )
         with open(parent.path(), "rb") as f:
-            f.seek((forkpoint - parent.forkpoint) * HEADER_SIZE)
-            parent_data = f.read(parent_branch_size * HEADER_SIZE)
+            start = parent.file_offset(forkpoint)
+            f.seek(start)
+            parent_data = f.read(parent.file_offset(parent.height() + 1) - start)
         self.write(parent_data, 0)
-        parent.write(my_data, (forkpoint - parent.forkpoint) * HEADER_SIZE)
+        parent.write(my_data, parent.file_offset(forkpoint))
         self.parent, parent.parent = parent.parent, self
         self.forkpoint, parent.forkpoint = parent.forkpoint, self.forkpoint
         self._forkpoint_hash, parent._forkpoint_hash = (
             parent._forkpoint_hash,
-            hash_raw_header(parent_data[:HEADER_SIZE]),
+            hash_header(
+                self.net.decode_header(
+                    parent_data[: self.net.header_size(forkpoint)], forkpoint
+                )
+            ),
         )
         self._prev_hash, parent._prev_hash = parent._prev_hash, self._prev_hash
         os.replace(child_old_name, parent.path())
@@ -550,6 +604,9 @@ class Blockchain:
         blockchains[self.get_id()] = self
         blockchains[parent.get_id()] = parent
         return True
+
+    def file_offset(self, height: int) -> int:
+        return self.net.offset(height) - self.net.offset(self.forkpoint)
 
     def get_id(self) -> str:
         return self._forkpoint_hash
@@ -575,7 +632,7 @@ class Blockchain:
         filename = self.path()
         self.assert_headers_file_available(filename)
         with open(filename, "rb+") as f:
-            if truncate and offset != self._size * HEADER_SIZE:
+            if truncate and offset != self.file_offset(self.forkpoint + self._size):
                 f.seek(offset)
                 f.truncate()
             f.seek(offset)
@@ -590,8 +647,9 @@ class Blockchain:
         delta = header.get("block_height") - self.forkpoint
         data = serialize_header(header)
         assert delta == self.size(), (delta, self.size())
-        assert len(data) == HEADER_SIZE
-        self.write(data, delta * HEADER_SIZE, fsync=False)
+        height = header["block_height"]
+        assert len(data) == self.net.header_size(height)
+        self.write(data, self.file_offset(height), fsync=False)
         self.swap_with_parent()
 
     @with_lock
@@ -602,21 +660,21 @@ class Blockchain:
             return self.parent.read_header(height)
         if height > self.height():
             return
-        delta = height - self.forkpoint
+        size = self.net.header_size(height)
         name = self.path()
         self.assert_headers_file_available(name)
         with open(name, "rb") as f:
-            f.seek(delta * HEADER_SIZE)
-            h = f.read(HEADER_SIZE)
-            if len(h) < HEADER_SIZE:
+            f.seek(self.file_offset(height))
+            h = f.read(size)
+            if len(h) < size:
                 raise Exception(
                     "Expected to read a full header. This was only {} bytes".format(
                         len(h)
                     )
                 )
-        if h == bytes([0]) * HEADER_SIZE:
+        if h == bytes(size):
             return None
-        return deserialize_header(h, height)
+        return self.net.decode_header(h, height)
 
     def header_at_tip(self) -> dict | None:
         return self.read_header(self.height())
@@ -654,7 +712,7 @@ class Blockchain:
         # compute target from chunk x, used in chunk x+1
         if self.net.TESTNET:
             return 0
-        if index == -1:
+        if index == -1 or self.net.no_retargeting:
             return self.net.FIRST_TARGET
         if index < len(self.checkpoints):
             return self.checkpoints[index][1]
@@ -718,9 +776,16 @@ class Blockchain:
 
     def chainwork_of_header_at_height(self, height: int) -> int:
         chunk_idx = height // CHUNK_SIZE - 1
-        target = self.get_target(chunk_idx)
+        target = self.net.expected_target(height, self.get_target(chunk_idx))
         work = ((2**256 - target - 1) // (target + 1)) + 1
         return work
+
+    def _work_in_epoch_range(self, start: int, end: int) -> int:
+        boundaries = self.net.work_boundaries(start, end)
+        return sum(
+            (b - a) * self.chainwork_of_header_at_height(a)
+            for a, b in zip(boundaries, boundaries[1:])
+        )
 
     @with_lock
     def get_chainwork(self, height=None) -> int:
@@ -739,14 +804,11 @@ class Blockchain:
         running_total = cache[self.get_hash(cached_height)]
         while cached_height < last_retarget:
             cached_height += CHUNK_SIZE
-            work_in_single_header = self.chainwork_of_header_at_height(cached_height)
-            work_in_chunk = CHUNK_SIZE * work_in_single_header
-            running_total += work_in_chunk
+            running_total += self._work_in_epoch_range(
+                cached_height - CHUNK_SIZE + 1, cached_height + 1
+            )
             cache[self.get_hash(cached_height)] = running_total
-        cached_height += CHUNK_SIZE
-        work_in_single_header = self.chainwork_of_header_at_height(cached_height)
-        work_in_last_partial_chunk = (height % CHUNK_SIZE + 1) * work_in_single_header
-        return running_total + work_in_last_partial_chunk
+        return running_total + self._work_in_epoch_range(cached_height + 1, height + 1)
 
     def can_connect(self, header: dict | None, *, check_height: bool = True) -> bool:
         if header is None:
@@ -811,11 +873,11 @@ class HeaderSync:
         if not isinstance(height, int) or height < 0:
             raise Exception(f"{repr(height)} is not a block height")
         if raw_header := self._headers_cache.get(height):
-            return deserialize_header(raw_header, height)
+            return self.bc_mgr.net.decode_header(raw_header, height)
         if mode != ChainResolutionMode.CATCHUP:
             self.log.debug(f"requesting block header {height} in mode={mode}")
         res = self.server.call("blockchain.block.header", [height])
-        return deserialize_header(bytes.fromhex(res), height)
+        return self.bc_mgr.net.decode_header(bytes.fromhex(res), height)
 
     def get_block_headers(
         self, *, start_height: int, count: int, mode: str | None = None
@@ -830,6 +892,18 @@ class HeaderSync:
             f"requesting block headers: [{start_height}, {start_height + count - 1}], count={count}"
             + (f" (in mode={mode})" if mode is not None else "")
         )
+        batch_size = self.bc_mgr.net.request_batch_size
+        if count > batch_size:
+            headers = []
+            for offset in range(0, count, batch_size):
+                size = min(batch_size, count - offset)
+                batch = self.get_block_headers(
+                    start_height=start_height + offset, count=size, mode=mode
+                )
+                headers.extend(batch)
+                if len(batch) < size:
+                    break
+            return headers
         res = self.server.call("blockchain.block.headers", [start_height, count])
         if not isinstance(res, dict) or "count" not in res or "max" not in res:
             raise RequestCorrupted("block.headers reply lacks count or max")
@@ -837,22 +911,17 @@ class HeaderSync:
             raise RequestCorrupted("block.headers count is not a non-negative int")
         if not isinstance(res["max"], int) or res["max"] < 0:
             raise RequestCorrupted("block.headers max is not a non-negative int")
-        hex_headers_concat = res.get("hex")
-        if not isinstance(hex_headers_concat, str):
-            raise RequestCorrupted("block.headers reply lacks hex")
-        if len(hex_headers_concat) != HEADER_SIZE * 2 * res["count"]:
-            raise RequestCorrupted("inconsistent chunk hex and count")
-        data = bytes.fromhex(hex_headers_concat)
-        headers = [data[i : i + HEADER_SIZE] for i in range(0, len(data), HEADER_SIZE)]
-        if res["max"] < MAX_NUM_HEADERS_PER_REQUEST:
-            raise RequestCorrupted(
-                f"server uses too low 'max' count for block.headers: {res['max']} < {MAX_NUM_HEADERS_PER_REQUEST}"
-            )
+        net = self.bc_mgr.net
         if res["count"] > count:
             raise RequestCorrupted(
                 f"asked for {count} headers but got more: {res['count']}"
             )
-        elif res["count"] < count:
+        headers = net.unpack_headers(res, start_height)
+        if res["max"] < batch_size:
+            raise RequestCorrupted(
+                f"server uses too low 'max' count for block.headers: {res['max']} < {batch_size}"
+            )
+        if res["count"] < count:
             # we only tolerate getting fewer headers if it is due to reaching the tip
             end_height = start_height + res["count"] - 1
             if end_height < self.tip:

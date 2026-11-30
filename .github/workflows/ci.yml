@@ -55,6 +55,10 @@ jobs:
             - 'basicswap/interface/dash/**'
           firo:
             - 'basicswap/interface/firo/**'
+          xbt:
+            - 'basicswap/interface/xbt/**'
+            - 'tests/basicswap/test_xbt.py'
+            - 'tests/basicswap/util/xbt.py'
           bch:
             - 'basicswap/interface/bch/**'
           doge:
@@ -88,6 +92,7 @@ jobs:
         PIVX_CHANGED: ${{ steps.filter.outputs.pivx }}
         DASH_CHANGED: ${{ steps.filter.outputs.dash }}
         FIRO_CHANGED: ${{ steps.filter.outputs.firo }}
+        XBT_CHANGED: ${{ steps.filter.outputs.xbt }}
         BCH_CHANGED: ${{ steps.filter.outputs.bch }}
         DOGE_CHANGED: ${{ steps.filter.outputs.doge }}
         EVM_CHANGED: ${{ steps.filter.outputs.evm }}
@@ -127,6 +132,10 @@ jobs:
         fi
         if [ "$FIRO_CHANGED" = "true" ]; then
           add_entry test_firo firo
+        fi
+        if [ "$XBT_CHANGED" = "true" ]; then
+          add_entry test_xbt_btc bitcoinblake2b
+          add_entry test_xbt_xmr bitcoinblake2b bitcoinblake2b monero
         fi
         if [ "$BCH_CHANGED" = "true" ]; then
           add_entry test_bch bitcoincash
@@ -211,6 +220,7 @@ jobs:
           - name: test_other
             command: |
               pytest tests/basicswap/test_other.py
+              pytest tests/basicswap/test_xbt.py
               pytest tests/basicswap/test_amm_config_api.py
               pytest tests/basicswap/test_prepare_simplex.py
               pytest tests/basicswap/test_bidplanner.py
