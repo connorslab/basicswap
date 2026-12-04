@@ -160,13 +160,17 @@ class LndPeer:
         return False
 
     def cli(self, *args):
-        proc = subprocess.run(
-            self.cli_prefix + ["--network=regtest", *args],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=True,
-        )
+        try:
+            proc = subprocess.run(
+                self.cli_prefix + ["--network=regtest", *args],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+        except subprocess.CalledProcessError as error:
+            error.add_note(error.stderr.strip())
+            raise
         return json.loads(proc.stdout)
 
     def channel(self, remote):
@@ -220,6 +224,18 @@ class XbtLightningLab:
             >= 12000000,
         )
         self.alice.cli("connect", f"{self.bob.pubkey}@127.0.0.1:{self.bob.p2p}")
+
+        # connect can return before the remote peer has finished its handshake
+        # or caught up with the blocks confirming Alice's wallet funds.
+        def ready(peer, remote):
+            return peer.cli("getinfo")["synced_to_chain"] and any(
+                p["pub_key"] == remote.pubkey for p in peer.cli("listpeers")["peers"]
+            )
+
+        _wait(
+            "both peers ready to open a channel",
+            lambda: ready(self.alice, self.bob) and ready(self.bob, self.alice),
+        )
         channel = self.alice.cli(
             "openchannel",
             "--sat_per_vbyte=2",
