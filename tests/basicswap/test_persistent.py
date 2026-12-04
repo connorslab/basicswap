@@ -41,6 +41,7 @@ import basicswap.config as cfg
 
 from unittest.mock import patch
 
+from basicswap.chainparams import Coins, chainparams
 from basicswap.rpc_xmr import (
     callrpc_xmr,
 )
@@ -683,11 +684,28 @@ class BaseTestWithPrepare(unittest.TestCase):
 
         random.seed(time.time())
 
-        if "ethereum" in cls.test_coins_list:
-            # prepare points the nodes at anvil and its SwapCreator through these
-            cls.anvil = Anvil(ANVIL_PORT)
-            os.environ["ETH_RPC_URL"] = f"http://127.0.0.1:{ANVIL_PORT}"
-            os.environ["ETH_CONTRACT_ADDRESS"] = cls.anvil.contract_address
+        evm_coins = [
+            c
+            for c in (Coins.ETH, Coins.ARC)
+            if chainparams[c]["name"] in cls.test_coins_list
+        ]
+        if len(evm_coins) > 1:
+            raise ValueError("The pair fixture supports one EVM chain at a time")
+        if evm_coins:
+            coin = evm_coins[0]
+            params = chainparams[coin]
+            prefix = params["client"].upper()
+            design = "swapfactory" if coin == Coins.ARC else "swapcreator"
+            cls.anvil = Anvil(ANVIL_PORT, design=design)
+            cls.enterClassContext(
+                patch.dict(
+                    os.environ,
+                    {
+                        f"{prefix}_RPC_URL": f"http://127.0.0.1:{ANVIL_PORT}",
+                        f"{prefix}_CONTRACT_ADDRESS": cls.anvil.contract_address,
+                    },
+                )
+            )
 
         if os.path.exists(test_path) and not RESET_TEST:
             logging.info(f"Continuing with existing directory: {test_path}")
@@ -704,8 +722,10 @@ class BaseTestWithPrepare(unittest.TestCase):
         waitForServer(cls.delay_event, UI_PORT + 0)
         waitForServer(cls.delay_event, UI_PORT + 1)
 
-        if cls.anvil is not None:
-            address = post_json_api(UI_PORT + 0, "wallets/eth/nextdepositaddr", {})
+        if evm_coins:
+            address = post_json_api(
+                UI_PORT + 0, f"wallets/{params['ticker']}/nextdepositaddr", {}
+            )
             txid = cls.anvil.iface(KEY_0).withdrawCoin("1000", address, False)
             cls.anvil.rpc.wait_receipt(bytes.fromhex(txid))
 

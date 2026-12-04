@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test_coins:
-        description: 'Coins to test against bitcoin (comma-separated interface names, e.g. "dcr,firo", or "all")'
+        description: 'Coin shorthands against bitcoin (e.g. "dcr,firo" or "all"), or "xbt-eth" for both XBT/ETH directions'
         required: false
         default: ''
         type: string
@@ -44,37 +44,54 @@ jobs:
         TEST_COIN_B: ${{ github.event.inputs.test_coin_b }}
       run: |
         entries=""
-        # add_entry name test_coin [test_coin_a] [test_coin_b] [skip_tests] [coins_list]
-        # test_coin can be a comma separated list of non-base coins to prepare.
-        # test_coin_a defaults to test_coin, override for coin variants.
-        # test_coin_b defaults to bitcoin.
-        # skip_tests defaults to false, set for coins without a working regtest.
-        # coins_list defaults to "test_coin,test_coin_b", used for TEST_COINS_LIST.
+        # add_entry name test_coin_a [test_coin_b=bitcoin] [skip_tests=false]
         add_entry() {
           if [ -n "$entries" ]; then
             entries="${entries},"
           fi
-          coins_list="${6:-$2,${4:-bitcoin}}"
-          cache_paths=$(echo "$2" | sed 's|[^,][^,]*|/tmp/cached_bin/&|g; s|,|\\n|g')
-          key_coins=$(echo "$2" | tr ',' '-')
-          entries="${entries}{\"name\":\"$1\",\"test_coin\":\"$2\",\"test_coin_a\":\"${3:-$2}\",\"test_coin_b\":\"${4:-bitcoin}\",\"skip_tests\":\"${5:-false}\",\"coins_list\":\"$coins_list\",\"cache_paths\":\"$cache_paths\",\"key_coins\":\"$key_coins\"}"
+          local coin coins_list="" extra_coins=""
+          for coin in "$2" "${3:-bitcoin}"; do
+            if [[ ! "$coin" =~ ^[a-zA-Z0-9][a-zA-Z0-9_\ -]*$ ]]; then
+              echo "Invalid coin name" >&2
+              exit 1
+            fi
+            case "$coin" in
+              "particl blind"|"particl anon") coin=particl;;
+            esac
+            if [ "$coin" = "$coins_list" ]; then
+              continue
+            fi
+            coins_list="${coins_list:+${coins_list},}${coin}"
+            # Base daemons are prepared separately. EVM chains use external RPCs.
+            case ",${BASE_COINS},ethereum,stable,arc," in
+              *",${coin},"*) ;;
+              *) extra_coins="${extra_coins:+${extra_coins},}${coin}";;
+            esac
+          done
+          cache_paths=$(echo "$extra_coins" | sed 's|[^,][^,]*|/tmp/cached_bin/&|g; s|,|\\n|g')
+          key_coins=$(echo "$extra_coins" | tr ',' '-')
+          entries="${entries}{\"name\":\"$1\",\"test_coin\":\"$extra_coins\",\"test_coin_a\":\"$2\",\"test_coin_b\":\"${3:-bitcoin}\",\"skip_tests\":\"${4:-false}\",\"coins_list\":\"$coins_list\",\"cache_paths\":\"$cache_paths\",\"key_coins\":\"$key_coins\"}"
         }
         add_coin() {
           case "$1" in
             part)
-              add_entry test_part_blind particl "particl blind"
-              add_entry test_part_anon particl "particl anon";;
+              add_entry test_part_blind "particl blind"
+              add_entry test_part_anon "particl anon";;
             ltc) add_entry test_ltc litecoin;;
             dcr) add_entry test_dcr decred;;
             nmc) add_entry test_nmc namecoin;;
-            wow) add_entry test_wow wownero wownero bitcoin true;;
+            wow) add_entry test_wow wownero bitcoin true;;
             pivx) add_entry test_pivx pivx;;
             dash) add_entry test_dash dash;;
             firo) add_entry test_firo firo;;
             bch) add_entry test_bch bitcoincash;;
             doge) add_entry test_doge dogecoin;;
             eth) add_entry test_eth ethereum;;
+            arc) add_entry test_arc arc;;
             xbt) add_entry test_xbt bitcoinblake2b;;
+            xbt-eth)
+              add_entry test_xbt_eth bitcoinblake2b ethereum
+              add_entry test_eth_xbt ethereum bitcoinblake2b;;
             *)
               echo "Unknown coin: $1" >&2
               exit 1;;
@@ -86,21 +103,14 @@ jobs:
             echo "Both test_coin_a and test_coin_b inputs must be set" >&2
             exit 1
           fi
-          extra_coins=""
-          for c in "$TEST_COIN_A" "$TEST_COIN_B"; do
-            case ",${BASE_COINS}," in
-              *",${c},"*) ;;
-              *) extra_coins="${extra_coins:+${extra_coins},}${c}";;
-            esac
-          done
-          add_entry "${TEST_COIN_A}_${TEST_COIN_B}" "${extra_coins:-$TEST_COIN_A}" "$TEST_COIN_A" "$TEST_COIN_B" false "${TEST_COIN_A},${TEST_COIN_B}"
+          add_entry "${TEST_COIN_A}_${TEST_COIN_B}" "$TEST_COIN_A" "$TEST_COIN_B"
         else
           if [ -z "$TEST_COINS" ]; then
             echo "Set the test_coins input, or test_coin_a and test_coin_b" >&2
             exit 1
           fi
           if [ "$TEST_COINS" = "all" ]; then
-            TEST_COINS="part,ltc,dcr,nmc,wow,pivx,dash,firo,bch,doge,eth,xbt"
+            TEST_COINS="part,ltc,dcr,nmc,wow,pivx,dash,firo,bch,doge,eth,arc,xbt"
           fi
           IFS=','
           for c in $TEST_COINS; do
@@ -119,6 +129,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.matrix.outputs.test_matrix) }}
     name: test_coins (${{ matrix.name }})
+    env:
+      TEST_CORES: ${{ matrix.test_coin }}
+      USE_ANVIL: ${{ contains(matrix.coins_list, 'ethereum') || contains(matrix.coins_list, 'arc') }}
     steps:
     - uses: actions/checkout@v7
     - name: Set up Python ${{ env.PYTHON_VERSION }}
@@ -148,26 +161,26 @@ jobs:
       run: |
         basicswap-prepare --bindir="$BIN_DIR" --preparebinonly --withcoins="$BASE_COINS"
     - name: Install Foundry
-      if: ${{ contains(matrix.coins_list, 'ethereum') }}
+      if: env.USE_ANVIL == 'true'
       uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1.9.2
       with:
         version: v1.7.1
     - name: Prepare ${{ matrix.test_coin }} core version file
-      if: ${{ !contains(env.BASE_COINS, matrix.test_coin) && matrix.test_coin != 'ethereum' }}
+      if: env.TEST_CORES != ''
       run: |
-        basicswap-prepare --version --withcoins=${{ matrix.test_coin }} | tail -n +2 > test_coin_version.txt
+        basicswap-prepare --version --withcoins="$TEST_CORES" | tail -n +2 > test_coin_version.txt
         cat test_coin_version.txt
     - name: Cache ${{ matrix.test_coin }} core
-      if: ${{ !contains(env.BASE_COINS, matrix.test_coin) && matrix.test_coin != 'ethereum' }}
+      if: env.TEST_CORES != ''
       id: cache-test-coin
       uses: actions/cache@v6
       with:
         path: ${{ matrix.cache_paths }}
         key: ${{ matrix.key_coins }}-core-${{ runner.os }}-${{ hashFiles('**/test_coin_version.txt') }}
-    - if: ${{ !contains(env.BASE_COINS, matrix.test_coin) && matrix.test_coin != 'ethereum' && steps.cache-test-coin.outputs.cache-hit != 'true' }}
+    - if: env.TEST_CORES != '' && steps.cache-test-coin.outputs.cache-hit != 'true'
       name: Running basicswap-prepare for ${{ matrix.test_coin }}
       run: |
-        basicswap-prepare --bindir="$BIN_DIR" --preparebinonly --withcoins=${{ matrix.test_coin }}
+        basicswap-prepare --bindir="$BIN_DIR" --preparebinonly --withcoins="$TEST_CORES"
     - name: Run test_coins for ${{ matrix.test_coin_a }}
       if: ${{ matrix.skip_tests != 'true' }}
       env:
@@ -177,7 +190,7 @@ jobs:
         TEST_COIN_B: ${{ matrix.test_coin_b }}
       run: |
         export PYTHONPATH=$(pwd)
-        if [ "${{ contains(matrix.coins_list, 'ethereum') }}" = "true" ]; then
+        if [ "$USE_ANVIL" = "true" ]; then
           export ANVIL_BINDIR="$(dirname "$(which anvil)")"
         fi
         mkdir -p ${TEST_PATH}/bin
@@ -186,4 +199,4 @@ jobs:
     - name: Swap tests skipped
       if: ${{ matrix.skip_tests == 'true' }}
       run: |
-        echo "::notice title=${{ matrix.test_coin }}::Binary download verified. Swap tests skipped - ${{ matrix.test_coin }} has no working regtest."
+        echo "::notice title=$TEST_CORES::Binary download verified. Swap tests skipped - $TEST_CORES has no working regtest."

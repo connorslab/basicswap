@@ -329,8 +329,12 @@ class TestFunctions(BaseTestWithPrepare):
         ticker_from: str = getTickerFromCoinId(coin_from)
         ticker_to: str = getTickerFromCoinId(coin_to)
 
-        amt_from_str = f"{random.uniform(0.5, 10.0):.{8}f}"
-        amt_to_str = f"{random.uniform(0.5, 10.0):.{8}f}"
+        minimums = {
+            c["id"]: max(0.5, float(c["min_amount"]))
+            for c in read_json_api(port_node_from, "coins")
+        }
+        amt_from_str = f"{random.uniform(minimums[coin_from], 10.0):.8f}"
+        amt_to_str = f"{random.uniform(minimums[coin_to], 10.0):.8f}"
         data = {
             "addr_from": "-1",
             "coin_from": ticker_from,
