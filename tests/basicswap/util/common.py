@@ -16,14 +16,13 @@ import threading
 import urllib
 from urllib.request import urlopen
 
-from basicswap.basicswap import Coins
 from basicswap.basicswap_util import BidStates
+from basicswap.chainparams import Coins, chainparams, xmr_based_coins
 from basicswap.rpc import callrpc
 from basicswap.util import toBool
 from basicswap.util import toBool as make_boolean  # noqa: F401
 from basicswap.contrib.rpcauth import generate_salt, password_to_hmac
 from basicswap.interface.pivx.core import downloadPIVXParams
-from basicswap.chainparams import xmr_based_coins
 
 TEST_HTTP_HOST = os.getenv(
     "TEST_HTTP_HOST", "127.0.0.1"
@@ -270,7 +269,7 @@ def prepare_balance(
         address_type: str = "stealth_address"
         type_to: str = "anon"
     else:
-        coin_ticker: str = coin.name
+        coin_ticker: str = chainparams[coin]["ticker"]
         balance_type: str = "balance"
         address_type: str = "deposit_address"
     js_w = read_json_api(port_target_node, "wallets")
