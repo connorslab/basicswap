@@ -15,3 +15,7 @@ Before switching wallet modes or sweeping the Electrum balance, finish any activ
 Fund both wallets with coins split onto the intended chain. XBT wallet signatures use `ALL|UNIFIED`, which commits to all input amounts and scripts. Knots can also accept ordinary BTC signatures spending an unsplit pre-fork output. [Knots signature rules](https://github.com/bitcoinknots/bitcoin/blob/b4c8f9f4aa5715c98d0d550fc1395c2cc7a416f1/src/script/interpreter.cpp)
 
 When XBT is the second lock, allow at least 9,000 seconds of encoded first-lock delay with the default settings, plus time for confirmation. For recovery from early builds that used coin ID 19, keep the original build and data directory. This integration uses ID 22 for its wallet keys and peer messages.
+
+## Litecoin and USDC on Arc
+
+With BasicSwap stopped, run `basicswap-prepare --addcoin=litecoin` or `basicswap-prepare --addcoin=arc` on each XBT peer. In **New Offer**, pair **Bitcoin Blake2b** with **Litecoin** or **USDC (Arc)** in either direction. On Arc, native USDC covers both the swap amount and gas.
