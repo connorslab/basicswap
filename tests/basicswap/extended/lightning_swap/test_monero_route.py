@@ -189,12 +189,14 @@ class TestMoneroRoute(BaseTestWithPrepare):
                 funded = user("fundrawtransaction", [template, {"add_inputs": False}])
                 signed = user("signrawtransactionwithwallet", [funded["hex"]])
                 self.assertTrue(signed["complete"])
-                return user("sendrawtransaction", [signed["hex"]])
+                # Submit to the miner that will confirm the output, so the
+                # test doesn't race transaction gossip between the three nodes.
+                return miner("sendrawtransaction", [signed["hex"]])
 
             outgoing = run_leg(
                 chain, lab.bob, lab.alice, 150_000, fund_contract=fund_from_payout
             )
-            funding = user("getrawtransaction", [outgoing["fund_txid"], True])
+            funding = miner("getrawtransaction", [outgoing["fund_txid"], True])
             self.assertEqual(
                 [{k: vin[k] for k in outpoint} for vin in funding["vin"]], [outpoint]
             )
