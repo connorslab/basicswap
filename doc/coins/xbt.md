@@ -16,6 +16,10 @@ Fund both wallets with coins split onto the intended chain. XBT wallet signature
 
 When XBT is the second lock, allow at least 9,000 seconds of encoded first-lock delay with the default settings, plus time for confirmation. For recovery from early builds that used coin ID 19, keep the original build and data directory. This integration uses ID 22 for its wallet keys and peer messages.
 
-## Litecoin and USDC on Arc
+## Litecoin, Ethereum and USDC on Arc
 
-With BasicSwap stopped, run `basicswap-prepare --addcoin=litecoin` or `basicswap-prepare --addcoin=arc` on each XBT peer. In **New Offer**, pair **Bitcoin Blake2b** with **Litecoin** or **USDC (Arc)** in either direction. On Arc, native USDC covers both the swap amount and gas.
+With BasicSwap stopped, enable the other wallet on each XBT peer with `basicswap-prepare --addcoin=litecoin`, `basicswap-prepare --addcoin=ethereum`, or `basicswap-prepare --addcoin=arc`. Restart BasicSwap, open **New Offer**, and select **Bitcoin Blake2b** and the other coin in either order.
+
+For ETH/XBT, fund the Ethereum sender's BasicSwap address with native ETH for the swap amount and gas. BasicSwap reserves gas for a possible refund. If the ETH recipient needs gas to claim, the sender's node can fund it after the XBT lock confirms. On Arc, native USDC pays for both the swap and gas.
+
+The `xbt-eth` preset in the `test_coins` workflow runs both offer directions with XBT Knots on regtest and Ethereum on Anvil. To reproduce locally, follow the setup in `tests/basicswap/test_coins.py`, set `TEST_COINS_LIST=bitcoinblake2b,ethereum`, and run the suite once with each coin as `TEST_COIN_A` and the other as `TEST_COIN_B`.

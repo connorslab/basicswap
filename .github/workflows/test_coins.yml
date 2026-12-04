@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test_coins:
-        description: 'Coins to test against bitcoin (comma-separated interface names, e.g. "dcr,firo", or "all")'
+        description: 'Coin shorthands against bitcoin (e.g. "dcr,firo" or "all"), or "xbt-eth" for both XBT/ETH directions'
         required: false
         default: ''
         type: string
@@ -89,6 +89,9 @@ jobs:
             eth) add_entry test_eth ethereum;;
             arc) add_entry test_arc arc;;
             xbt) add_entry test_xbt bitcoinblake2b;;
+            xbt-eth)
+              add_entry test_xbt_eth bitcoinblake2b ethereum
+              add_entry test_eth_xbt ethereum bitcoinblake2b;;
             *)
               echo "Unknown coin: $1" >&2
               exit 1;;
