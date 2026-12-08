@@ -1302,7 +1302,7 @@ def process_offers(args, config, script_state) -> None:
                 {"offer_id": offer_id, "time": int(time.time())}
             )
         except Exception as e:
-            print(f"Error creating offer: {e}")
+            print(f"Error creating offer for {offer_template['name']}: {e}")
             if script_state.get("pending_action"):
                 return
             continue
