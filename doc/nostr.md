@@ -63,6 +63,8 @@ any BasicSwap node — and anyone else who has that key — can read them.
   `auth-required`, `restricted` and `invalid` reasons are not retried
   and stay visible in the relay status.  Other relays are unaffected.
 
+For optional public reports of settled XBT volume, see [Nostr market reports](nostr-market.md).
+
 ## Enabling
 
 From Settings → Networks, use **Add Nostr**, or:

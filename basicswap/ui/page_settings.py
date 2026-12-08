@@ -59,7 +59,12 @@ def page_settings(self, url_split, post_string):
     form_data = self.checkForm(post_string, "settings", err_messages)
     if form_data:
         try:
-            if have_data_entry(form_data, "apply_general"):
+            if have_data_entry(form_data, "apply_fill_reporting"):
+                active_tab = "general"
+                enabled = have_data_entry(form_data, "report_individual_fills")
+                swap_client.editGeneralSettings({"report_individual_fills": enabled})
+                messages.append("Reporting preference saved.")
+            elif have_data_entry(form_data, "apply_general"):
                 active_tab = "general"
                 data = {
                     "debug": toBool(get_data_entry(form_data, "debugmode")),
@@ -615,7 +620,10 @@ def page_settings(self, url_split, post_string):
         except Exception:
             pass
 
+    publish_from = swap_client.settings.get("market_sided_fill_publish_from")
     general_settings = {
+        "market_reporting_available": swap_client.chain == "mainnet",
+        "report_individual_fills": type(publish_from) is int and publish_from > 0,
         "debug": swap_client.debug,
         "debug_ui": swap_client.debug_ui,
         "log_level": "debug" if swap_client.debug_logs else "info",

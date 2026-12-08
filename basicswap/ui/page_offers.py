@@ -810,6 +810,10 @@ def page_newoffer(self, url_split, post_string, get_string=""):
 
     automation_filters = {"type_ind": Concepts.OFFER, "sort_by": "label"}
     automation_strategies = swap_client.listAutomationStrategies(automation_filters)
+    if not post_string:
+        page_data["automation_strat_id"] = next(
+            (sid for sid, label, *_ in automation_strategies if label == "Accept All"), -1
+        )
 
     return self.render_template(
         template,

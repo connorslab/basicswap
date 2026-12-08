@@ -296,7 +296,7 @@ const ApiManager = (function() {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ coins, days, ttl: 3600 }),
+                body: JSON.stringify({ coins, days, ttl: 3600, market_chart: "1" }),
                 signal: AbortSignal.timeout(15000)
             }).then(async response => {
                 if (!response.ok) throw new Error(`Price history returned HTTP ${response.status}`);

@@ -718,6 +718,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         self._volume_cache = {}
         self._pending_bid_notifications = set()
         self._price_cache_lock = threading.Lock()
+        self._next_market_report = 0
         self.xbt_price_history = XbtPriceHistory(self.readURL)
         self._rate_limit_backoff = {}
         self._price_fetch_thread = None
@@ -16615,6 +16616,18 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
         self.updateNetwork()
 
+        if (
+            self.settings.get("market_sided_fill_publish_from")
+            and time.monotonic() >= self._next_market_report
+        ):
+            self._next_market_report = time.monotonic() + 5
+            try:
+                from .network.nostr.market import publish_reports
+
+                publish_reports(self, self.getTime())
+            except Exception as ex:
+                self.log.warning(f"Nostr market report deferred: {ex}")
+
         try:
             # TODO: Wait for blocks / txns, would need to check multiple coins
             now: int = self.getTime()
@@ -16894,8 +16907,20 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         settings_changed = False
         rate_sources_changed = False
         suggest_reboot = False
-        settings_copy = copy.deepcopy(self.settings)
         with self.mxDB:
+            settings_copy = copy.deepcopy(self.settings)
+            if "report_individual_fills" in data:
+                enabled = data["report_individual_fills"]
+                ensure(type(enabled) is bool, "Reporting preference must be boolean")
+                ensure(self.chain == "mainnet", "Reporting requires mainnet")
+                since = settings_copy.get("market_sided_fill_publish_from")
+                if enabled and not (type(since) is int and since > 0):
+                    settings_copy["market_sided_fill_publish_from"] = self.getTime() + 1
+                    settings_changed = True
+                elif not enabled and "market_sided_fill_publish_from" in settings_copy:
+                    del settings_copy["market_sided_fill_publish_from"]
+                    settings_changed = True
+
             if "debug" in data:
                 new_value = data["debug"]
                 ensure(isinstance(new_value, bool), "New debug value not boolean")
@@ -17169,6 +17194,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     json.dump(settings_copy, fp, indent=4)
                 shutil.move(settings_path_new, settings_path)
                 self.settings = settings_copy
+                if data.get("report_individual_fills") is False:
+                    for net in self.active_networks:
+                        if net["type"] == "nostr":
+                            net["client"].cancelMarketReports()
                 if rate_sources_changed:
                     self._last_price_fetch = 0
         return settings_changed, suggest_reboot

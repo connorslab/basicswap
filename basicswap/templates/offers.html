@@ -74,7 +74,9 @@
                   <canvas id="coin-chart"></canvas>
                 </div>
                 <p id="xbt-history-source" hidden class="mt-2 text-xs text-gray-600 dark:text-gray-300">
-                  Bitcoin Blake2b/USD history from <a class="underline" href="https://xbt.live/" target="_blank" rel="noopener noreferrer">XBT.live</a>.
+                  The chart starts with prices from <a class="underline" href="https://xbt.live/" target="_blank" rel="noopener noreferrer">XBT.live</a>.
+                  Orange points show where completed swaps reported by BasicSwap makers contribute to the hourly price.
+                  Each combines the average swap price with the NonKYC XBT/USDT close, weighted by each source's XBT volume that hour.
                   <span id="xbt-history-coverage"></span>
                 </p>
               </div>

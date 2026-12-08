@@ -1,0 +1,11 @@
+# Reporting completed XBT swaps over Nostr
+
+On mainnet, open **Settings → General**, check **Report individual completed swaps over Nostr**, and click **Save reporting preference**. Reporting starts with settlements in the next UTC second. It defaults to off, including upgrades from earlier drafts. Previous opt-ins did not cover maker direction or XMR; enable reporting again to share future fills. Clear the checkbox and save to turn it off. For unattended configuration, `market_sided_fill_publish_from` is the first eligible Unix second in `basicswap.json`. The old `market_publish_from` setting only applied to hourly totals.
+
+Your node publishes one public, signed event for each completed fill on its own XBT/BTC, XBT/USDC (Arc), or XBT/XMR offers, whichever coin you sold. Each report reveals the pair, whether you bought or sold XBT, both amounts, the settlement time to the second and an opaque identifier for that fill. Readers can calculate the price, link your reports to your Nostr identity and potentially match them against on-chain activity. Relays and readers can keep published events. Disabling reporting discards queued reports. An event already sent may still arrive.
+
+The publisher uses the first configured active Nostr transport’s key and relay set. A dedicated completion tag on those relays lets websites subscribe independently of the swap protocol. Takers, self-bids, pending swaps, failures and refunds do not produce reports. The worker checks for completions about every five seconds and catches up on up to seven days after downtime. Relay outages and backlogs can delay delivery.
+
+To show fills from participating makers on your BasicSwap XBT chart, set `market_authors` to their lowercase hex public keys in the relevant Nostr network settings (up to 16 keys per transport) and restart. Include your own key to see your fills. Reading and publishing have separate settings. The chart combines eligible fills into completed hourly points alongside the XBT.live reference and NonKYC market data. The underlying events retain each fill’s individual price and time.
+
+For the wire format, deduplication rules, last settled price, OHLCV candles and volume weighting, see the [site integration guide](nostr-market-site-guide.md).

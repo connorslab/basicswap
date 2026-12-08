@@ -764,6 +764,17 @@
   </div>
 
   <div class="tab-content{% if current_tab != 'general' %} hidden{% endif %}" id="general" role="tabpanel" aria-labelledby="general-tab">
+   {% if general_settings.market_reporting_available %}
+   <form method="post" class="mb-6 p-6 bg-coolGray-100 dark:bg-gray-500 rounded-xl">
+    <label class="flex items-center gap-3 text-gray-900 dark:text-white">
+     <input type="checkbox" name="report_individual_fills" value="true" aria-describedby="market-reporting-help"{% if general_settings.report_individual_fills %} checked{% endif %}>
+     Report individual completed swaps over Nostr
+    </label>
+    <p id="market-reporting-help" class="mt-2 text-sm text-gray-700 dark:text-gray-300">For each XBT/BTC, XBT/USDC (Arc), or XBT/XMR fill on your offers, publish whether you bought or sold XBT, the pair, both amounts, settlement time, and a unique fill ID under your public Nostr key. Anyone can infer the price and may be able to match a fill to on-chain activity. Relays can retain published fills after you turn this off.</p>
+    <input type="hidden" name="formid" value="{{ form_id }}">
+    <button name="apply_fill_reporting" value="Apply" type="submit" class="mt-4 bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg">Save reporting preference</button>
+   </form>
+   {% endif %}
    <form method="post" id="general-form">
     <div class="space-y-6">
 

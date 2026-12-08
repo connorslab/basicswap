@@ -20,7 +20,30 @@ class XbtPriceHistory:
 
     def __init__(self, read_url):
         self.read_url = read_url
+        self._venue_lock = threading.Lock()
+        self._venue_hours = {}
+        self._venue_retry = 0
         self.ranges = {days: CachedHistory() for days in (1, 180, 365)}
+
+    def nonkyc_hours(self):
+        """Closed XBT/USDT candles, keyed by UTC closing timestamp in ms."""
+        with self._venue_lock:
+            now = time.time()
+            if now >= self._venue_retry:
+                self._venue_retry = now + 60
+                try:
+                    data = json.loads(self.read_url(
+                        "https://api.nonkyc.io/api/v2/market/candles?"
+                        "symbol=XBT/USDT&resolution=60&countBack=170&firstDataRequest=1",
+                        timeout=6, headers={"Accept": "application/json"},
+                    ))
+                    hours = closed_nonkyc_hours(data, now)
+                    if hours:
+                        self._venue_hours = hours
+                        self._venue_retry = min(now + 300, (int(now) // 3600 + 1) * 3600)
+                except (ValueError, TypeError, OSError, TimeoutError) as exc:
+                    logging.getLogger(__name__).warning("NonKYC candle feed unavailable: %s", exc)
+            return self._venue_hours
 
     def get(self, days):
         if days not in self.ranges:
@@ -41,6 +64,27 @@ class XbtPriceHistory:
             earliest = (now - days * 86400) * 1000
             points = [p for p in cache.points if earliest <= p[0] <= now * 1000]
             return points if len(points) >= 2 else []
+
+
+def closed_nonkyc_hours(data, now):
+    if not isinstance(data, dict) or not isinstance(data.get("bars"), list):
+        raise ValueError("Missing NonKYC candles")
+    hours = {}
+    for bar in data["bars"]:
+        if not isinstance(bar, dict):
+            continue
+        start, price, volume = (bar.get(k) for k in ("time", "close", "volume"))
+        if type(start) is not int or start % 3600000:
+            continue
+        end = start + 3600000
+        if not (now - 7 * 86400) * 1000 <= end <= now * 1000:
+            continue
+        if type(volume) not in (int, float) or not math.isfinite(volume) or volume < 0:
+            continue
+        if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+            continue
+        hours[end] = (price, volume)
+    return hours
 
 
 def get_xbt_history(read_url, days, now):

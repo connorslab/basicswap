@@ -77,6 +77,10 @@ def initialiseNostrNetwork(self, network_config) -> None:
         socks_proxy=socks_proxy,
         abort_event=self.delay_event,
     )
+    if self.chain == "mainnet":
+        from .market import MarketReports
+
+        client.market_reports = MarketReports(network_config.get("market_authors", []))
     plaintext_relays = client.getPlaintextRelays()
     if len(plaintext_relays) > 0 and socks_proxy is None:
         self.log.warning(

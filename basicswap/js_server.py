@@ -2074,6 +2074,16 @@ def js_coinhistory(self, url_split, post_string, is_json) -> bytes:
     if Coins.XBT in coin_ids:
         historical_data[Coins.XBT] = swap_client.xbt_price_history.get(days)
         rate_source = "mixed" if other_coins else "xbt.live"
+        if get_data_entry_or(post_data, "market_chart", "") == "1":
+            from .network.nostr.market import chart_history
+
+            try:
+                points, count = chart_history(swap_client, days, historical_data[Coins.XBT])
+                historical_data[Coins.XBT] = points
+                if count:
+                    rate_source = "mixed"
+            except Exception as ex:
+                swap_client.log.warning(f"XBT chart using reference prices only: {ex}")
 
     rv = {}
     for k, v in historical_data.items():
