@@ -1654,7 +1654,7 @@ const AmmTablesManager = (function() {
             const swapType = document.getElementById('add-offer-swap-type');
 
             if (coinFrom && coinTo && swapType) {
-                updateSwapTypeOptions(coinFrom.value, coinTo.value, swapType);
+                updateSwapTypeOptions(swapType);
             }
         } else if (type === 'bid') {
             const offerFields = document.getElementById('add-offer-fields');
@@ -1679,7 +1679,7 @@ const AmmTablesManager = (function() {
                 if (type === 'offer') {
                     const swapType = document.getElementById('add-offer-swap-type');
                     if (swapType) {
-                        updateSwapTypeOptions(coinFromSelect.value, coinToSelect.value, swapType);
+                        updateSwapTypeOptions(swapType);
                     }
                 }
             };
@@ -1770,7 +1770,9 @@ const AmmTablesManager = (function() {
                 newItem.ratetweakpercent = parseFloat(document.getElementById('add-offer-ratetweakpercent').value || '0');
                 newItem.adjust_rates_based_on_market = document.getElementById('add-offer-adjust-rates').value;
                 newItem.swap_type = document.getElementById('add-offer-swap-type').value || 'adaptor_sig';
-                newItem.lock_hours = parseInt(document.getElementById('add-offer-lock-hours').value) || 24;
+                const lock = document.getElementById('add-offer-lock-hours');
+                if (!lock.reportValidity()) return;
+                newItem.lock_hours = Number(lock.value);
                 const automationStrategyElement = document.getElementById('add-offer-automation-strategy');
                 newItem.automation_strategy = automationStrategyElement ? automationStrategyElement.value : 'accept_all';
 
@@ -2090,7 +2092,7 @@ const AmmTablesManager = (function() {
                 const swapType = document.getElementById('edit-offer-swap-type');
 
                 if (coinFrom && coinTo && swapType) {
-                    updateSwapTypeOptions(coinFrom.value, coinTo.value, swapType);
+                    updateSwapTypeOptions(swapType);
                 }
             } else if (type === 'bid') {
                 const offerFields = document.getElementById('edit-offer-fields');
@@ -2121,7 +2123,7 @@ const AmmTablesManager = (function() {
                     if (type === 'offer') {
                         const swapType = document.getElementById('edit-offer-swap-type');
                         if (swapType) {
-                            updateSwapTypeOptions(editCoinFromSelect.value, editCoinToSelect.value, swapType);
+                            updateSwapTypeOptions(swapType);
                         }
                     }
                 };
@@ -2241,7 +2243,9 @@ const AmmTablesManager = (function() {
                 updatedItem.ratetweakpercent = parseFloat(document.getElementById('edit-offer-ratetweakpercent').value || '0');
                 updatedItem.adjust_rates_based_on_market = document.getElementById('edit-offer-adjust-rates').value;
                 updatedItem.swap_type = document.getElementById('edit-offer-swap-type').value || 'adaptor_sig';
-                updatedItem.lock_hours = parseInt(document.getElementById('edit-offer-lock-hours').value) || 24;
+                const lock = document.getElementById('edit-offer-lock-hours');
+                if (!lock.reportValidity()) return;
+                updatedItem.lock_hours = Number(lock.value);
                 const editAutomationStrategyElement = document.getElementById('edit-offer-automation-strategy');
                 updatedItem.automation_strategy = editAutomationStrategyElement ? editAutomationStrategyElement.value : 'accept_all';
 
@@ -2607,19 +2611,41 @@ const AmmTablesManager = (function() {
         }
     }
 
-    const coins_without_segwit = ['11', 'PIVX', '12', 'Dash'];
+    function updateLockOptions(prefix) {
+        const from = document.getElementById(prefix + '-amm-coin-from').value;
+        const to = document.getElementById(prefix + '-amm-coin-to').value;
+        const limits = window.ammTablesConfig.offerLockLimits[from]?.[to];
+        const lock = document.getElementById(prefix + '-offer-lock-hours');
+        const hint = document.getElementById(prefix + '-offer-lock-hint');
+        for (const option of lock.options) {
+            const seconds = Number(option.value) * 3600;
+            option.disabled = !limits || seconds < limits.min || seconds > limits.max;
+        }
+        if (!limits) {
+            hint.textContent = 'No contract lock is available for this pair.';
+        } else {
+            const duration = [
+                [Math.floor(limits.min / 3600), 'h'],
+                [Math.floor(limits.min % 3600 / 60), 'm'],
+                [limits.min % 60, 's'],
+            ].filter(([value]) => value).map(([value, unit]) => value + unit).join(' ');
+            hint.textContent = 'Minimum contract lock for this pair is ' + duration + '.';
+            if (!Array.from(lock.options).some(option => !option.disabled)) {
+                hint.textContent += ' None of the available periods meet the node’s limits.';
+            } else if (lock.selectedOptions[0]?.disabled) {
+                hint.textContent += ' Choose an available period.';
+            }
+        }
+        lock.setCustomValidity(!lock.selectedOptions.length || lock.selectedOptions[0].disabled ? hint.textContent : '');
+        return limits;
+    }
 
-    function updateSwapTypeOptions(coinFromValue, coinToValue, swapTypeSelect) {
+    function updateSwapTypeOptions(swapTypeSelect) {
         if (!swapTypeSelect) return;
 
-        coinFromValue = String(coinFromValue);
-        coinToValue = String(coinToValue);
-
-        if (coins_without_segwit.includes(coinFromValue) && coins_without_segwit.includes(coinToValue)) {
-            swapTypeSelect.value = 'seller_first';
-        } else {
-            swapTypeSelect.value = 'adaptor_sig';
-        }
+        const prefix = swapTypeSelect.id.split('-')[0];
+        const limits = updateLockOptions(prefix);
+        swapTypeSelect.value = limits?.swap_type || '';
 
         swapTypeSelect.dispatchEvent(new Event('change'));
 
@@ -3000,6 +3026,9 @@ const AmmTablesManager = (function() {
 
         initializeTabs();
         setupButtonHandlers();
+        for (const prefix of ['add', 'edit']) {
+            document.getElementById(prefix + '-offer-lock-hours').addEventListener('change', () => updateLockOptions(prefix));
+        }
         initializeCustomSelects();
         setupRateButtons();
 

@@ -13,6 +13,7 @@ import urllib.parse
 from .util import (
     LockedCoinError,
     OfferAmountError,
+    OfferLockError,
     ensure,
     format_amount,
     toBool,
@@ -482,6 +483,8 @@ def js_offers(self, url_split, post_string, is_json, sent=False) -> bytes:
                 offer_id = postNewOffer(swap_client, form_data)
             except OfferAmountError as exc:
                 return json.dumps({"error": str(exc), "code": "invalid_offer_amount"}).encode()
+            except OfferLockError as exc:
+                return json.dumps({"error": str(exc), "code": "invalid_offer_lock"}).encode()
             rv = {"offer_id": offer_id.hex()}
             return bytes(json.dumps(rv), "UTF-8")
         offer_id = bytes.fromhex(url_split[3])

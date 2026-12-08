@@ -6,6 +6,7 @@
 
 import importlib.util
 import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -120,6 +121,59 @@ class OfferBookRateTest(unittest.TestCase):
         self.assertEqual(createoffers.safety.offer_book_rate(api, 21, 23, "accept_all"), 0.007)
         rows.pop()
         self.assertIsNone(createoffers.safety.offer_book_rate(api, 21, 23, "accept_all"))
+
+
+class LockSubmissionTest(unittest.TestCase):
+    def test_rejection_continues_but_uncertain_outcome_survives_restart(self):
+        for first_reply, rejected in (
+            ({"error": "Lock too short", "code": "invalid_offer_lock"}, True),
+            (TimeoutError("Reply lost"), False),
+            ({"error": "Unknown outcome"}, False),
+            ({"code": "invalid_offer_lock"}, False),
+            ({"error": "Conflicting reply", "code": "invalid_offer_lock", "offer_id": "maybe"}, False),
+        ):
+            with self.subTest(reply=first_reply), tempfile.TemporaryDirectory() as tmp:
+                posted = []
+                def api(endpoint, data):
+                    if endpoint in ("sentoffers", "sentbids"):
+                        return []
+                    if endpoint == "rates":
+                        return {"oracle": {"rate_inferred": "0.008"}}
+                    self.assertEqual(endpoint, "offers/new")
+                    posted.append(data["lockhrs"])
+                    if len(posted) == 1:
+                        if isinstance(first_reply, Exception):
+                            raise first_reply
+                        return first_reply
+                    return {"offer_id": "accepted"}
+
+                coins = {name: dict(id=i, name=name, ticker=name, min_amount="0.001",
+                                    max_amount="1000000", decimal_places=8)
+                         for name, i in (("USDC", 21), ("XBT", 23))}
+                offers = [dict(id=str(h), name=str(h), coin_from="USDC", coin_to="XBT",
+                               lock_hours=h, amount=1, minrate=0.001, ratetweakpercent=0,
+                               min_coin_from_amt=0, address="auto", amount_variable=True,
+                               adjust_rates_based_on_market="false") for h in (4, 8)]
+                config = dict(offers=offers, fee_reserve_mult=1,
+                              min_seconds_between_offers=1, max_seconds_between_offers=1)
+                args = SimpleNamespace(debug=False, statefile=os.path.join(tmp, "state"))
+                with (
+                    patch.dict(createoffers.coins_map, coins),
+                    patch.object(createoffers.random, "shuffle"),
+                    patch.object(createoffers, "read_json_api", side_effect=api),
+                    patch.object(createoffers, "get_wallet_info", return_value={"balance": 5}),
+                    patch.object(createoffers, "get_fee_reserve", return_value=0.01),
+                ):
+                    createoffers.process_offers(args, config, {})
+                    saved = createoffers.safety.load_state(args.statefile)
+                    if rejected:
+                        self.assertEqual(posted, [4, 8])
+                        self.assertNotIn("pending_action", saved)
+                        self.assertEqual(saved["offers"]["8"][0]["offer_id"], "accepted")
+                    else:
+                        self.assertEqual(saved["pending_action"]["template"], "4")
+                        createoffers.process_offers(args, config, saved)
+                        self.assertEqual(posted, [4])
 
 
 if __name__ == "__main__":

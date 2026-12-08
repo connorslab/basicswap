@@ -5,6 +5,7 @@
 <script>
   window.ammTablesConfig = {
     offerMinimums: {{ offer_minimums|tojson }},
+    offerLockLimits: {{ offer_lock_limits|tojson }},
     stateData: {{ state_data|tojson|safe }},
     configData: {{ config_data|tojson|safe }},
     configContent: {{ config_content|tojson|safe }}
@@ -968,6 +969,7 @@
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
                         <select id="add-offer-swap-type" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
+                          <option value="evm_xmr_swap" data-desc="Contract Escrow">Contract Escrow</option>
                           <option value="adaptor_sig" data-desc="Adaptor Sig">Adaptor Sig (default)</option>
                           <option value="seller_first" data-desc="Secret Hash">Secret Hash</option>
                         </select>
@@ -980,13 +982,14 @@
                         <svg class="absolute top-1/2 right-3 transform -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
-                        <select id="add-offer-lock-hours" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
+                        <select id="add-offer-lock-hours" aria-describedby="add-offer-lock-hint" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
                           <option value="4">4 hours</option>
                           <option value="8">8 hours</option>
                           <option value="12">12 hours</option>
                           <option value="24" selected>24 hours (default)</option>
                         </select>
                       </div>
+                      <p id="add-offer-lock-hint" class="mt-1 text-xs text-gray-600 dark:text-gray-300" aria-live="polite"></p>
                     </div>
                   </div>
 
@@ -1296,6 +1299,7 @@
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
                         <select id="edit-offer-swap-type" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
+                          <option value="evm_xmr_swap" data-desc="Contract Escrow">Contract Escrow</option>
                           <option value="adaptor_sig" data-desc="Adaptor Sig">Adaptor Sig</option>
                           <option value="seller_first" data-desc="Secret Hash">Secret Hash</option>
                         </select>
@@ -1308,13 +1312,14 @@
                         <svg class="absolute top-1/2 right-3 transform -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
-                        <select id="edit-offer-lock-hours" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
+                        <select id="edit-offer-lock-hours" aria-describedby="edit-offer-lock-hint" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
                           <option value="4">4 hours</option>
                           <option value="8">8 hours</option>
                           <option value="12">12 hours</option>
                           <option value="24">24 hours (default)</option>
                         </select>
                       </div>
+                      <p id="edit-offer-lock-hint" class="mt-1 text-xs text-gray-600 dark:text-gray-300" aria-live="polite"></p>
                     </div>
                   </div>
 
@@ -1533,7 +1538,7 @@
 </div>
 
 <script src="/static/js/modules/amm-template-validation.js?v=coin-minimum"></script>
-<script src="/static/js/pages/amm-tables.js?v=coin-minimum"></script>
+<script src="/static/js/pages/amm-tables.js?v=contract-lock"></script>
 <script src="/static/js/pages/amm-config-tabs.js"></script>
 <script src="/static/js/pages/amm-page.js?v=coin-minimum"></script>
 

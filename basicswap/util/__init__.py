@@ -39,6 +39,10 @@ class OfferAmountError(ValueError):
     """Local amount validation rejected the offer before publication."""
 
 
+class OfferLockError(ValueError):
+    """Local lock validation rejected the offer before publication."""
+
+
 class BalanceError(ValueError):
     pass
 

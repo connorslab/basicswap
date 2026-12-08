@@ -5,6 +5,7 @@
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 import io
+import json
 import logging
 import tempfile
 import threading
@@ -13,6 +14,11 @@ import unittest
 from unittest import mock
 
 from basicswap.http_server import HttpHandler
+from basicswap.basicswap import BasicSwap
+from basicswap.basicswap_util import SwapTypes, TxLockTypes
+from basicswap.chainparams import Coins, evm_contract_coins
+from basicswap.js_server import js_offers
+from basicswap.util import OfferLockError
 from basicswap.ui import page_amm as page_amm_module
 from basicswap.ui.page_amm import (
     amm_form_allowed,
@@ -21,7 +27,42 @@ from basicswap.ui.page_amm import (
     get_amm_bid_runtime,
     classify_offer_ids,
     log_capture_thread,
+    offer_lock_limits,
 )
+
+
+class AmmLockLimitsTest(unittest.TestCase):
+    def test_contract_minimum_tracks_node_confirmations_in_both_directions(self):
+        node = BasicSwap.__new__(BasicSwap)
+        node.fp = None
+        node.evm_contract_coins = evm_contract_coins
+        node.balance_only_coins = ()
+        node.coins_without_segwit = ()
+        node.min_sequence_lock_seconds = 7200
+        node.max_sequence_lock_seconds = 86400
+        node._sc_lock_spend_min_margin = node._sc_lock_release_min_margin = 3600
+        coins = [(Coins.ARC, "USDC (Arc)", 0), (Coins.XBT, "Bitcoin Blake2b", 0)]
+        for confirmations, expected in ((3, 16200), (1, 14400)):
+            node.ci = lambda coin: types.SimpleNamespace(
+                blocks_confirmed=confirmations, chainparams=lambda: {"blocks_target": 600},
+                getContractAddress=lambda: "test")
+            limits = offer_lock_limits(node, coins)
+            for from_name, to_name in (("USDC (Arc)", "Bitcoin Blake2b"), ("Bitcoin Blake2b", "USDC (Arc)")):
+                self.assertEqual(limits[from_name][to_name],
+                                 {"min": expected, "max": 86400, "swap_type": "evm_xmr_swap"})
+                self.assertNotIn(from_name, limits[from_name])
+            with self.assertRaisesRegex(OfferLockError, f"minimum {expected}s"):
+                node.postOffer(Coins.ARC, Coins.XBT, 1, 1, 1, SwapTypes.EVM_XMR_SWAP,
+                               lock_type=TxLockTypes.SEQUENCE_LOCK_TIME, lock_value=expected - 1)
+
+    def test_only_prepublication_lock_error_gets_rejection_code(self):
+        handler = mock.Mock()
+        args = (handler, ["", "json", "offers", "new"], "{}", True)
+        with mock.patch("basicswap.js_server.postNewOffer", side_effect=OfferLockError("Too short")):
+            self.assertEqual(json.loads(js_offers(*args)), {"error": "Too short", "code": "invalid_offer_lock"})
+        with mock.patch("basicswap.js_server.postNewOffer", side_effect=ValueError("Unknown outcome")):
+            with self.assertRaisesRegex(ValueError, "Unknown outcome"):
+                js_offers(*args)
 
 
 class AmmConfigValidationTest(unittest.TestCase):
