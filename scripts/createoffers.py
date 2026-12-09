@@ -273,10 +273,9 @@ def findCoin(coin: str, known_coins) -> str:
 
     # Regular coin lookup
     for known_coin in known_coins:
-        if (
-            known_coin["name"].lower() == coin.lower()
-            or known_coin["ticker"].lower() == coin.lower()
-        ):
+        names = [known_coin["name"], known_coin["ticker"]]
+        names.extend(known_coin.get("tickers") or [])
+        if coin.lower() in (name.lower() for name in names if name):
             if known_coin["active"] is False:
                 raise ValueError(f"Inactive coin {coin}")
             return known_coin["name"]
