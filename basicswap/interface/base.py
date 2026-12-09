@@ -235,6 +235,14 @@ class CoinInterface:
     def getConfTarget(self) -> int:
         return self._conf_target
 
+    def follower_lock_floor(self, swap_client) -> int | None:
+        """Minimum refund delay when this coin confirms the follower lock."""
+        return None
+
+    def output_is_unspent(self, txid: str, vout: int) -> bool:
+        """True when this chain can still spend the outpoint."""
+        return False
+
     def walletRestoreHeight(self) -> int:
         return self._restore_height
 

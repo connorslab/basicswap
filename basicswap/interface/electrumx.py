@@ -771,13 +771,10 @@ class ElectrumServer:
         proxy_port=None,
         cert_pins=None,
         max_servers: int = 1,
+        connection_class=None,
     ):
         self._coin_name = coin_name
-        self._connection_class = ElectrumConnection
-        if coin_name in ("bitcoinblake2b", "bitcoinblake2b-regtest"):
-            from basicswap.interface.xbt.electrum import XBTElectrumConnection
-
-            self._connection_class = XBTElectrumConnection
+        self._connection_class = connection_class or ElectrumConnection
         self._log = log
         self._max_servers = max(1, int(max_servers))
         self._extra_connections = {}

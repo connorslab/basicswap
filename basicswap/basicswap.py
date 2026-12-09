@@ -116,6 +116,7 @@ from .util import (
     format_timestamp,
     h2b,
     i2b,
+    i2h,
     make_int,
     zeroIfNone,
 )
@@ -4374,6 +4375,39 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         ensure(amount_to >= ci_to.min_amount(), "To amount below min value for chain")
         ensure(amount_to <= ci_to.max_amount(), "To amount above max value for chain")
 
+    def _require_follower_lock(
+        self, coin_from, coin_to, lock_type, lock_value: int
+    ) -> None:
+        reverse_bid = self.is_reverse_ads_bid(coin_from, coin_to)
+        leader_id, follower_id = (
+            (coin_to, coin_from) if reverse_bid else (coin_from, coin_to)
+        )
+        floor = self.ci(follower_id).follower_lock_floor(self)
+        if floor is None:
+            return
+        leader = self.ci(leader_id)
+        refund_delay = leader.decodeSequence(
+            leader.getExpectedSequence(lock_type, lock_value)
+        )
+        ensure(
+            refund_delay >= floor,
+            f"lock_value too short for {self.ci(follower_id).coin_name()}, "
+            f"minimum {floor}s",
+        )
+
+    def _refuse_shared_replay(self, spending, tx_bytes: bytes, other) -> None:
+        watcher = self.ci(other)
+        tx = self.ci(spending).loadTx(tx_bytes)
+        for vin in tx.vin:
+            if vin.prevout.hash == 0:
+                continue
+            txid = i2h(vin.prevout.hash)
+            if watcher.output_is_unspent(txid, vin.prevout.n):
+                raise ValueError(
+                    f"Input {txid}:{vin.prevout.n} is still unspent on "
+                    f"{watcher.coin_name()} and can be replayed"
+                )
+
     def validateOfferLockValue(
         self, swap_type, coin_from, coin_to, lock_type, lock_value: int
     ) -> None:
@@ -4411,6 +4445,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 reverse_bid: bool = self.is_reverse_ads_bid(coin_from, coin_to)
                 itx_coin_has_csv = coin_to_has_csv if reverse_bid else coin_from_has_csv
                 ensure(itx_coin_has_csv, "ITX coin needs CSV activated")
+                self._require_follower_lock(coin_from, coin_to, lock_type, lock_value)
             else:
                 ensure(
                     coin_from_has_csv and coin_to_has_csv,
@@ -14083,6 +14118,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     self.log.debug(f"After tx {lock_tx_signed.hex()}")
                     raise ValueError("Coin A lock tx txid changed after signing!")
 
+            self._refuse_shared_replay(coin_from, lock_tx_signed, coin_to)
             txid_hex = ci_from.publishTx(lock_tx_signed)
 
             if txid_hex != b2h(xmr_swap.a_lock_tx_id):
@@ -14509,6 +14545,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     b_lock_tx_id = ci_to.getTxid(b_lock_tx)
                 else:
                     try:
+                        self._refuse_shared_replay(
+                            ci_to.coin_type(), b_lock_tx, ci_from.coin_type()
+                        )
                         published = ci_to.publishTx(b_lock_tx)
                     except Exception as e:
                         if not ci_to.isTxExistsError(str(e)):

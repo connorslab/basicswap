@@ -147,6 +147,17 @@ class FullNodeBackend(WalletBackend):
                 raise
 
 
+def electrum_connection_class(coin_type):
+    from basicswap.chainparams import Coins
+    from basicswap.interface.electrumx import ElectrumConnection
+
+    if coin_type == Coins.XBT:
+        from basicswap.interface.xbt.electrum import XBTElectrumConnection
+
+        return XBTElectrumConnection
+    return ElectrumConnection
+
+
 class ElectrumBackend(WalletBackend):
 
     def __init__(
@@ -171,20 +182,20 @@ class ElectrumBackend(WalletBackend):
         coin_params = chainparams.get(coin_type, chainparams.get(Coins.BTC))
         self._network_params = coin_params.get(chain, coin_params.get("mainnet", {}))
 
-        coin_name_map = {
-            Coins.BTC: "bitcoin",
-            Coins.LTC: "litecoin",
-            Coins.XBT: (
-                "bitcoinblake2b" if chain == "mainnet" else f"bitcoinblake2b-{chain}"
-            ),
-        }
-        coin_name = coin_name_map.get(coin_type, "bitcoin")
+        coin_name = coin_params.get("name", "bitcoin")
+        if chain != "mainnet" and coin_params.get("electrum_per_chain_name"):
+            coin_name = f"{coin_name}-{chain}"
+        connection_class = electrum_connection_class(coin_type)
 
-        if coin_type == Coins.XBT and chain != "mainnet":
-            if chain != "regtest" or not (clearnet_servers or onion_servers):
-                raise ValueError(
-                    "XBT Electrum supports mainnet or an explicit regtest server"
-                )
+        if (
+            chain != "mainnet"
+            and coin_params.get("electrum_explicit_servers")
+            and (chain != "regtest" or not (clearnet_servers or onion_servers))
+        ):
+            raise ValueError(
+                f"{coin_params.get('ticker', coin_name)} Electrum supports mainnet "
+                "or an explicit regtest server"
+            )
 
         self._host = "localhost"
         self._port = 50002
@@ -199,6 +210,7 @@ class ElectrumBackend(WalletBackend):
             proxy_port=proxy_port,
             cert_pins=cert_pins,
             max_servers=max_servers,
+            connection_class=connection_class,
         )
 
         self._realtime_callback = None
