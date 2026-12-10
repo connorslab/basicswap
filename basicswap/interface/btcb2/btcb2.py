@@ -31,18 +31,6 @@ class BTCB2Interface(BTCInterface):
 
     getAlternateRPCSeedID = BTCInterface._getRPCSeedHash
 
-    def getSpendableBalance(self) -> int:
-        if not self.useBackend():
-            return super().getSpendableBalance()
-        try:
-            return sum(output["value"] for output in self.getSpendableOutputs())
-        except TemporaryError:
-            raise
-        except Exception as e:
-            raise TemporaryError(
-                "Could not check spendable XBT outputs. Try again once Electrum is ready."
-            ) from e
-
     def getWalletInfo(self):
         info = super().getWalletInfo()
         if self.useBackend() and info.get("syncing"):

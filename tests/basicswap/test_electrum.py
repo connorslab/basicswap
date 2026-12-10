@@ -1714,6 +1714,17 @@ class TestElectrumBackendTxid(unittest.TestCase):
         self.assertEqual(server.get_server_tips(), {})
         self.assertFalse(server.getConnectionStatus()["connected"])
 
+    def test_incomplete_unspent_batch_is_not_an_empty_wallet(self):
+        from basicswap.util import TemporaryError
+
+        self.backend._max_batch_size = 2
+        with (
+            patch.object(self.backend, "getBlockHeight", return_value=100),
+            patch.object(self.backend, "_call_batch", return_value=[[]]),
+        ):
+            with self.assertRaisesRegex(TemporaryError, "Incomplete Electrum response"):
+                self.backend.getBatchUnspent(["aa" * 32, "bb" * 32])
+
     def test_batches_drop_mismatched_txs(self):
         txids = [self.tx1.hash, self.tx2.hash]
         self.assertEqual(

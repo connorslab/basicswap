@@ -11,6 +11,7 @@ import threading
 import unittest
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from basicswap.basicswap_util import (
     ADAPTOR_SIG_LOCK_SPEND_FEE_BUFFER,
@@ -45,7 +46,7 @@ from basicswap.multibid import (
     placeMultiBid,
     planMultiBid,
 )
-from basicswap.util import format_amount, make_int
+from basicswap.util import TemporaryError, format_amount, make_int
 
 EXP = {Coins.XMR: 12, Coins.LTC: 8, Coins.BTC: 8, Coins.ETH: 8}
 XMR_TX_WEIGHTS = {1: 1604, 2: 2216}
@@ -938,6 +939,73 @@ class TestAssignPrevouts(unittest.TestCase):
 
     def test_covers_legs_from_a_single_output_each(self):
         self.assertIsNotNone(assign_prevouts(outs(100, 100), [1, 1]))
+
+
+class TestElectrumSmartBuy(unittest.TestCase):
+    def setUp(self):
+        offer = FakeOffer(
+            b"A", 1, 1, coin_from=Coins.LTC, coin_to=Coins.BTC, b_fee_rate=1000
+        )
+        self.client = FakeSwapClient([offer], market_rate=ltc(1), fee_rate=0.00001)
+        ci = self.client.ci(Coins.BTC)
+        del ci.getSpendableBalance, ci.getSpendableOutputs
+        ci._connection_type = "electrum"
+        self.backend = ci._backend = Mock()
+        self.wallet = ci._wallet_manager = Mock()
+        self.wallet.getSignableAddresses.return_value = {"deposit": "hash"}
+        self.wallet.getInternalAddresses.return_value = []
+        self.wallet.isUTXOLocked.return_value = False
+        self.backend.getBatchUnspent.return_value = {
+            "hash": [
+                {"txid": "ab" * 32, "vout": 0, "confirmations": 2, "value": 65_006}
+            ]
+        }
+
+    def plan(self, amount=None):
+        return planMultiBid(
+            self.client,
+            Coins.LTC,
+            Coins.BTC,
+            FILL_SPEND,
+            amount,
+            spend_max=amount is None,
+        )[0]
+
+    def test_max_and_percentage_before_first_refresh(self):
+        for amount in (None, 65_006 * 75 // 100):
+            plan = self.plan(amount)
+            self.assertEqual(len(plan.legs), 1)
+            self.assertLess(plan.total_spend, 65_006)
+            if amount is not None:
+                self.assertEqual(plan.total_spend, amount)
+            placed, failed, _ = placeMultiBid(
+                self.client, [{"offer_id": b"A", "amount": plan.legs[0].amount}]
+            )
+            self.assertEqual(len(placed), 1)
+            self.assertFalse(failed)
+
+    def test_rechecks_outputs_at_submission(self):
+        plan = self.plan()
+        self.wallet.isUTXOLocked.return_value = True
+        with self.assertRaisesRegex(ValueError, "Insufficient Bitcoin balance"):
+            placeMultiBid(
+                self.client, [{"offer_id": b"A", "amount": plan.legs[0].amount}]
+            )
+        self.assertFalse(self.client.posted)
+
+    def test_unavailable_wallet_and_confirmed_zero(self):
+        self.wallet.getSignableAddresses.return_value = {}
+        with self.assertRaisesRegex(TemporaryError, "Electrum wallet"):
+            self.plan()
+        self.wallet.getSignableAddresses.return_value = {"deposit": "hash"}
+        self.backend.getBatchUnspent.side_effect = ConnectionError("offline")
+        with self.assertRaisesRegex(TemporaryError, "Electrum wallet"):
+            placeMultiBid(self.client, [{"offer_id": b"A", "amount": 48_754}])
+        self.backend.getBatchUnspent.side_effect = None
+        self.backend.getBatchUnspent.return_value = {"hash": []}
+        with self.assertRaisesRegex(ValueError, "too low to cover"):
+            self.plan()
+        self.assertFalse(self.client.posted)
 
 
 class TestPlaceMultiBid(unittest.TestCase):
