@@ -601,6 +601,137 @@ def finish_submission(args, state):
     write_state(args.statefile, state)
 
 
+# A lost offers/new or bids/new reply must not stop the worker forever.
+PENDING_GRACE_SECONDS = 600
+
+
+def _recorded_ids(script_state, bucket, id_key):
+    found = set()
+    for records in (script_state.get(bucket) or {}).values():
+        for rec in records or []:
+            if isinstance(rec, dict) and rec.get(id_key):
+                found.add(rec[id_key])
+    return found
+
+
+def _template_by_id(config, template_id):
+    for key in ("offers", "bids"):
+        for item in config.get(key) or []:
+            if item.get("id") == template_id:
+                return item
+    return None
+
+
+def _choose_created(rows, known, id_key, started, template, pinned_id=None, offer_id=None):
+    if pinned_id:
+        for row in rows:
+            if row.get(id_key) == pinned_id:
+                return row
+    candidates = []
+    for row in rows:
+        ident = row.get(id_key)
+        if not ident or ident in known:
+            continue
+        if offer_id and row.get("offer_id") != offer_id:
+            continue
+        created = int(row.get("created_at") or 0)
+        if created and created < started - 30:
+            continue
+        if template and (
+            row.get("coin_from") != template.get("coin_from")
+            or row.get("coin_to") != template.get("coin_to")
+        ):
+            continue
+        candidates.append(row)
+    if not candidates:
+        return None
+    return min(candidates, key=lambda row: abs(int(row.get("created_at") or started) - started))
+
+
+def reconcile_pending(args, config, script_state):
+    """Adopt a submit that actually landed, or drop the flag after 10 minutes.
+
+    submit() stores pending_action before the API call. A timeout or a reply
+    with no id used to leave that flag set, and every later loop refused to post.
+    """
+    pending = script_state.get("pending_action")
+    if not pending:
+        return False
+    endpoint = pending.get("endpoint")
+    started = int(pending.get("time") or 0)
+    age = int(time.time()) - started
+    template = _template_by_id(config, pending.get("template"))
+    adopted_id = None
+    rows = None
+    try:
+        if endpoint == "offers/new":
+            rows = safety.list_rows(read_json_api, "sentoffers", active="active")
+            chosen = _choose_created(
+                rows,
+                _recorded_ids(script_state, "offers", "offer_id"),
+                "offer_id",
+                started,
+                template,
+                pinned_id=pending.get("offer_id"),
+            )
+            if chosen:
+                adopted_id = chosen["offer_id"]
+                tid = pending.get("template")
+                script_state.setdefault("offers", {}).setdefault(tid, []).append(
+                    {"offer_id": adopted_id, "time": int(chosen.get("created_at") or time.time())}
+                )
+        elif endpoint == "bids/new":
+            rows = safety.list_rows(read_json_api, "sentbids", active="active")
+            chosen = _choose_created(
+                rows,
+                _recorded_ids(script_state, "bids", "bid_id"),
+                "bid_id",
+                started,
+                template,
+                offer_id=pending.get("offer_id"),
+            )
+            if chosen:
+                adopted_id = chosen["bid_id"]
+                tid = pending.get("template")
+                script_state.setdefault("bids", {}).setdefault(tid, []).append(
+                    {
+                        "bid_id": adopted_id,
+                        "offer_id": chosen.get("offer_id"),
+                        "time": int(chosen.get("created_at") or time.time()),
+                        "active": True,
+                    }
+                )
+        else:
+            rows = []
+    except Exception as exc:
+        # "AMM process" is on the page_amm keyword list, so these reach basicswap.log.
+        print(f"AMM process: could not check the unconfirmed submission: {exc}")
+        if age >= PENDING_GRACE_SECONDS:
+            print(
+                f"AMM process: no {endpoint} could be checked after {age} seconds. "
+                "Clearing the submission flag."
+            )
+            finish_submission(args, script_state)
+            return False
+        return True
+    if adopted_id:
+        print(f"AMM process: adopted {endpoint} {adopted_id} after an uncertain reply")
+        finish_submission(args, script_state)
+        return False
+    if rows is not None and age >= PENDING_GRACE_SECONDS:
+        print(
+            f"AMM process: no {endpoint} appeared after {age} seconds. "
+            "Clearing the submission flag."
+        )
+        finish_submission(args, script_state)
+        return False
+    remaining = max(0, PENDING_GRACE_SECONDS - age)
+    print(
+        f"AMM process: submission is unconfirmed. Waiting {remaining}s before continuing."
+    )
+    return True
+
+
 def prebid_sales(args, state, template):
     records = state.get("prebids", {}).get(template["id"], [])
     for record in records:
@@ -1701,6 +1832,8 @@ def run_worker(args):
                 try:
                     if reconcile_state_keys(config, script_state):
                         write_state(args.statefile, script_state)
+
+                    reconcile_pending(args, config, script_state)
 
                     process_offers(args, config, script_state)
 

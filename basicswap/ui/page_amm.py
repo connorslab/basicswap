@@ -121,6 +121,7 @@ def log_capture_thread(process, swap_client, api_token):
                     "New bid created",
                     "Revoking offer",
                     "AMM process",
+                    "AMM paused",
                     "Offer revoked",
                     "Server failed",
                     "Created default configuration",
