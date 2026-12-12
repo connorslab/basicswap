@@ -155,7 +155,7 @@ def commitments(api, coins, fee_for, multiplier):
             fee = fee_for(pay["id"], receive["id"], float(amount(info["amt_to"])), multiplier)
             if fee is None:
                 raise ValueError("Fee for outstanding bid unavailable")
-            active.append(dict(info, reserved_fee=fee))
+            active.append(dict(info, bid_id=row["bid_id"], reserved_fee=fee))
     return active
 
 
@@ -168,7 +168,8 @@ def offered(rows, coin):
     return sum((amount(row["amount_from"]) for row in rows if row["coin_from"] == coin), Decimal(0))
 
 
-def bid_size(api, wallet, fee_for, offer, receive, pay, template, active, multiplier, reserved=0):
+def bid_size(api, wallet, fee_for, offer, receive, pay, template, active, multiplier, reserved=0,
+             spend_limit=None):
     rate = amount(offer["rate"])
     available = amount(offer["amount_from"])
     if not rate or not available:
@@ -177,6 +178,8 @@ def bid_size(api, wallet, fee_for, offer, receive, pay, template, active, multip
     field = {"Anon": "anon_balance", "Blind": "blind_balance"}.get(pay.get("variant"), "balance")
     funds = amount(balance[field]) - committed(active, pay["name"], "to") - reserved
     funds -= amount(template.get("min_coin_to_balance", 0))
+    if spend_limit is not None:
+        funds = min(funds, spend_limit)
     requested = available if template.get("use_balance_bidding") else amount(template["amount"])
     cap = min(available, requested)
     maximum = template.get("max_coin_from_balance", -1)
