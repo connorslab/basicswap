@@ -1049,6 +1049,24 @@ async function fetchAllBids() {
     }
 }
 
+// Who started the swap and the deal vs the market price when
+// it started (bid.you comes from ui_market.py on the server).
+const youBadges = (bid) => {
+    const you = bid && bid.you;
+    if (!you) return '';
+    const roleClass = you.role === 'maker' ? 'bg-purple-600' : 'bg-blue-600';
+    let deal = '<span class="px-2 py-0.5 text-xs rounded-full bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200" title="The market price is recorded when a swap starts; this one started before that was tracked.">deal: not recorded</span>';
+    if (you.deal_pct !== null && you.deal_pct !== undefined) {
+        const good = you.deal_pct >= 0;
+        const tip = `Market then: 1 ${you.get_ticker} = ${Number(you.market_price).toFixed(8)} ${you.give_ticker}. This swap: 1 ${you.get_ticker} = ${Number(you.swap_price).toFixed(8)} ${you.give_ticker}.`;
+        deal = `<span class="px-2 py-0.5 text-xs font-semibold rounded-full ${good ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200'}" title="${tip}">${good ? '+' : ''}${Number(you.deal_pct).toFixed(2)}% vs market</span>`;
+    }
+    return `<div class="flex flex-wrap items-center justify-center gap-1 mt-1">
+        <span class="px-2 py-0.5 text-xs font-semibold rounded-full ${roleClass} text-white">${you.role_text}</span>
+        ${deal}
+    </div>`;
+};
+
 const createTableRow = async (bid, planId = null, isLast = false) => {
     const rawAddress = bid.addr_from || '';
     let identity = null;
@@ -1167,6 +1185,7 @@ const createTableRow = async (bid, planId = null, isLast = false) => {
                 ${bid.bid_state}
                 </span>
               </div>
+              ${youBadges(bid)}
             </td>
 
             <!-- Actions Column -->

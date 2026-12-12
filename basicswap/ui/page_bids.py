@@ -133,6 +133,28 @@ def page_bid(self, url_split, post_string):
     data["show_bidder_seq_diagram"] = show_bidder_seq_diagram
     data["show_offerer_seq_diagram"] = show_offerer_seq_diagram
 
+    try:  # Your side and the deal at the start (ui_market.py)
+        from basicswap.ui_market import offer_amounts, your_side
+
+        amt_f, amt_t = offer_amounts(
+            bid.amount,
+            bid.amount_to,
+            bid.rate,
+            bool(offer.bid_reversed),
+            swap_client.ci(offer.coin_from),
+        )
+        data["you"] = your_side(
+            swap_client,
+            bid_id.hex(),
+            bid.was_received,
+            offer.coin_from,
+            offer.coin_to,
+            amt_f,
+            amt_t,
+        )
+    except Exception as e:
+        swap_client.log.debug(f"your_side {bid_id.hex()}: {e}")
+
     old_states = listOldBidStates(bid)
 
     if len(data["addr_from_label"]) > 0:

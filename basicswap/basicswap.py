@@ -16893,6 +16893,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             if self.checkDue(now, self._last_checked_onion, 300):
                 self._ensureOnion()
 
+            # Record the market price at the start of each swap (ui_market.py).
+            from .ui_market import maybe_snapshot
+
+            maybe_snapshot(self, now)
+
         except Exception as ex:
             self.logException(f"update {ex}")
 

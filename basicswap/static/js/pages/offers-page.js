@@ -500,6 +500,8 @@ function filterAndSortData() {
     filteredData = filteredData.filter(offer => {
         const isMatch = sentFromFilter === 'public' ? offer.is_public :
                         sentFromFilter === 'private' ? !offer.is_public :
+                        sentFromFilter === 'others' ? !offer.is_own_offer :
+                        sentFromFilter === 'mine' ? Boolean(offer.is_own_offer) :
                         true;
         return isMatch;
     });
@@ -580,7 +582,9 @@ function filterAndSortData() {
                 const toValueUSD = toAmount * toPriceUSD;
 
                 if (fromValueUSD && toValueUSD) {
-                    if (offer.is_own_offer || isSentOffers) {
+                    // In the order book your own offers sort
+                    // by the taker's figure, i.e. where everyone else sees them.
+                    if (isSentOffers) {
                         percentDiff = ((toValueUSD / fromValueUSD) - 1) * 100;
                     } else {
                         percentDiff = (-((toValueUSD / fromValueUSD) - 1)) * 100;
@@ -1029,7 +1033,10 @@ function updateProfitLoss(row, fromCoin, toCoin, fromAmount, toAmount, isOwnOffe
         return;
     }
 
-    calculateProfitLoss(fromCoin, toCoin, fromAmount, toAmount, isOwnOffer)
+    // In the order book, show your own offers the way a taker
+    // sees them (your +8% margin is their -8%), so they line up with the rest.
+    const takerView = isOwnOffer && !isSentOffers;
+    calculateProfitLoss(fromCoin, toCoin, fromAmount, toAmount, isOwnOffer && !takerView)
         .then(percentDiff => {
             if (percentDiff === null || isNaN(percentDiff)) {
                 profitLossElement.textContent = 'N/A';
@@ -1037,12 +1044,22 @@ function updateProfitLoss(row, fromCoin, toCoin, fromAmount, toAmount, isOwnOffe
                 return;
             }
 
-            const percentDiffDisplay = percentDiff === "0.00" ? "0.00" :
-                                     (percentDiff > 0 ? percentDiff : -percentDiff);
-
-            const colorClass = getProfitColorClass(percentDiff);
-            profitLossElement.textContent = `${percentDiffDisplay.toFixed(2)}%`;
-            profitLossElement.className = `profit-loss text-lg font-bold ${colorClass}`;
+            // Always show the sign, so colour isn't the only
+            // thing saying whether it's above or below market. Your own
+            // offers are purple and show the taker's figure: green/red is
+            // kept for offers you could take.
+            const pct = parseFloat(percentDiff);
+            const sign = pct > 0 ? '+' : (pct < 0 ? '−' : '');
+            const pctText = `${sign}${Math.abs(pct).toFixed(2)}%`;
+            if (takerView) {
+                // No .text-xs here: updateRowTimes() writes "Expires in" into
+                // the last .text-xs under any [data-offer-id], this span included.
+                profitLossElement.innerHTML = `${pctText}<span class="block font-semibold" style="font-size:0.75rem;line-height:1rem" title="What a taker sees. Your margin is the same number with the sign flipped.">as others see it</span>`;
+                profitLossElement.className = 'profit-loss text-lg font-bold text-purple-400';
+            } else {
+                profitLossElement.textContent = pctText;
+                profitLossElement.className = `profit-loss text-lg font-bold ${getProfitColorClass(percentDiff)}`;
+            }
 
             const tooltipId = `percentage-tooltip-${row.getAttribute('data-offer-id')}`;
             const tooltipElement = document.getElementById(tooltipId);
@@ -1402,7 +1419,7 @@ function createTableRow(offer, identity = null) {
    const toAmount = parseFloat(amountTo) || 0;
 
    row.innerHTML = `
-       ${!isPublic ? createPrivateIndicator() : '<td class="w-0 p-0 m-0"></td>'}
+       ${!isPublic ? createPrivateIndicator() : (isOwnOffer && !isSentOffers ? createOwnIndicator() : '<td class="w-0 p-0 m-0"></td>')}
        ${createTimeColumn(offer, postedTime, expiresIn)}
        ${createDetailsColumn(offer, identity)}
        ${createTakerAmountColumn(offer, coinTo, coinFrom)}
@@ -1436,6 +1453,26 @@ function createPrivateIndicator() {
     return `<td class="relative w-0 p-0 m-0">
         <div class="absolute top-0 bottom-0 left-0 w-1 bg-red-700" style="min-height: 100%;"></div>
     </td>`;
+}
+
+// Purple edge on your own offers in the order book, matching
+// the "Your offer" pill (private offers keep their red edge).
+function createOwnIndicator() {
+    return `<td class="relative w-0 p-0 m-0">
+        <div class="absolute top-0 bottom-0 left-0 w-1 bg-purple-600" style="min-height: 100%;" title="Your offer"></div>
+    </td>`;
+}
+
+// "Others' offers" / "My offers" in the All Offers dropdown.
+function addOwnershipFilterOptions() {
+    const select = document.getElementById('sent_from');
+    if (!select || isSentOffers || select.querySelector('option[value="others"]')) return;
+    [['others', "Others' offers"], ['mine', 'My offers']].forEach(([value, label]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+    });
 }
 
 function createTimeColumn(offer, postedTime, expiresIn) {
@@ -1514,6 +1551,21 @@ function createDetailsColumn(offer, identity = null) {
     `;
 }
 
+// The table is drawn from the taker's side: the left amount is the offer's
+// coin_to (what the maker receives, so what a taker sends) and the right
+// amount is its coin_from (what the maker sends, so what a taker gets).
+// On your own offers you are the maker, so the two sides swap.
+function youSidePill(offer, column) {
+    const youAreMaker = Boolean(offer.is_own_offer || isSentOffers);
+    const youSend = (column === 'left') !== youAreMaker;
+    const tip = youAreMaker
+        ? 'This is your offer, so this side is what you ' + (youSend ? 'send' : 'receive')
+        : 'If you take this offer, this side is what you ' + (youSend ? 'send' : 'receive');
+    return youSend
+        ? `<span class="inline-block mt-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-yellow-500 text-gray-900" title="${tip}">&#8593; You send</span>`
+        : `<span class="inline-block mt-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-700 text-white" title="${tip}">&#8595; You get</span>`;
+}
+
 function createTakerAmountColumn(offer, coinTo) {
     const fromAmount = parseFloat(offer.amount_to);
     const toSymbol = getCoinSymbol(coinTo);
@@ -1526,6 +1578,7 @@ function createTakerAmountColumn(offer, coinTo) {
                         <div class="text-sm text-gray-500 dark:text-gray-400">${coinTo}</div>
                     </div>
                 </a>
+                ${youSidePill(offer, 'left')}
             </div>
         </td>
     `;
@@ -1546,6 +1599,7 @@ function createSwapColumn(offer, coinFromDisplay, coinToDisplay) {
                         <img class="h-12" src="/static/images/coins/${escapeHtml(getCoinImage(coinFromDisplay))}" alt="${escapeHtml(coinFromDisplay)}">
                     </span>
                 </div>
+                ${offer.is_own_offer ? '<div class="flex justify-center -mt-3 mb-2"><span class="px-2 py-0.5 text-xs font-semibold rounded-full bg-purple-600 text-white" title="An offer you made (manually or by your AMM)">Your offer</span></div>' : ''}
             </a>
         </td>
     `;
@@ -1563,6 +1617,7 @@ function createOrderbookColumn(offer, coinFrom) {
                         <div class="text-sm text-gray-500 dark:text-gray-400">${coinFrom}</div>
                     </div>
                 </a>
+                <div class="pr-2">${youSidePill(offer, 'right')}</div>
             </div>
         </td>
     `;
@@ -2409,6 +2464,7 @@ function stopAutoRefresh() {
 }
 
 async function initializeTableAndData() {
+    addOwnershipFilterOptions();
     loadSavedSettings();
     updateSortIndicators();
     updateClearFiltersButton();

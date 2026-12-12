@@ -298,32 +298,39 @@ const createSwapTableRow = async (swap) => {
 
     const identity = await IdentityManager.getIdentityData(swap.addr_from);
     const uniqueId = `${swap.bid_id}_${swap.created_at}`;
-    const fromSymbol = window.CoinManager.getDisplayName(swap.coin_from) || swap.coin_from;
-    const toSymbol = window.CoinManager.getDisplayName(swap.coin_to) || swap.coin_to;
     const timeColor = getTimeStrokeColor(swap.expire_at);
     const fromAmount = parseFloat(swap.amount_from) || 0;
     const toAmount = parseFloat(swap.amount_to) || 0;
-    let send_column = "";
-    let recv_column = "";
-    if (swap.was_sent) {
-        send_column = `
-            <div class="text-sm font-semibold">${fromAmount.toFixed(8)}</div>
-            <div class="text-sm text-gray-500 dark:text-gray-400">${fromSymbol}</div>
-        `
-        recv_column = `
-            <div class="text-sm font-semibold">${toAmount.toFixed(8)}</div>
-            <div class="text-sm text-gray-500 dark:text-gray-400">${toSymbol}</div>
-        `
-    } else {
-        send_column = `
-            <div class="text-sm font-semibold">${toAmount.toFixed(8)}</div>
-            <div class="text-sm text-gray-500 dark:text-gray-400">${toSymbol}</div>
-        `
-        recv_column = `
-            <div class="text-sm font-semibold">${fromAmount.toFixed(8)}</div>
-            <div class="text-sm text-gray-500 dark:text-gray-400">${fromSymbol}</div>
-
-        `
+    // Always show your side. swap.you comes from ui_market.py;
+    // without it, fall back to the offer direction (was_sent = you bid).
+    const you = swap.you || null;
+    const youGiveCoin = you ? you.give_coin : (swap.was_sent ? swap.coin_to : swap.coin_from);
+    const youGetCoin = you ? you.get_coin : (swap.was_sent ? swap.coin_from : swap.coin_to);
+    const youGiveAmt = you ? parseFloat(you.give_amount) : (swap.was_sent ? toAmount : fromAmount);
+    const youGetAmt = you ? parseFloat(you.get_amount) : (swap.was_sent ? fromAmount : toAmount);
+    const youGiveSym = you ? you.give_ticker : (window.CoinManager.getDisplayName(youGiveCoin) || youGiveCoin);
+    const youGetSym = you ? you.get_ticker : (window.CoinManager.getDisplayName(youGetCoin) || youGetCoin);
+    const send_column = `
+            <div class="text-sm font-semibold">${youGiveAmt.toFixed(8)}</div>
+            <div class="text-sm text-gray-500 dark:text-gray-400">${youGiveSym}</div>
+        `;
+    const recv_column = `
+            <div class="text-sm font-semibold">${youGetAmt.toFixed(8)}</div>
+            <div class="text-sm text-gray-500 dark:text-gray-400">${youGetSym}</div>
+        `;
+    let youLine = '';
+    if (you) {
+        const roleClass = you.role === 'maker' ? 'bg-purple-600' : 'bg-blue-600';
+        let deal = '<span class="px-2 py-0.5 text-xs rounded-full bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200" title="The market price is recorded when a swap starts; this one started before that was tracked.">deal: not recorded</span>';
+        if (you.deal_pct !== null && you.deal_pct !== undefined) {
+            const good = you.deal_pct >= 0;
+            const tip = `Market then: 1 ${you.get_ticker} = ${Number(you.market_price).toFixed(8)} ${you.give_ticker}. This swap: 1 ${you.get_ticker} = ${Number(you.swap_price).toFixed(8)} ${you.give_ticker}.`;
+            deal = `<span class="px-2 py-0.5 text-xs font-semibold rounded-full ${good ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200'}" title="${tip}">${good ? '+' : ''}${Number(you.deal_pct).toFixed(2)}% vs market</span>`;
+        }
+        youLine = `<div class="flex flex-wrap items-center justify-center gap-1 mt-1">
+                <span class="px-2 py-0.5 text-xs font-semibold rounded-full ${roleClass} text-white">${you.role_text}</span>
+                ${deal}
+            </div>`;
     }
     return `
         <tr class="relative opacity-100 text-gray-500 dark:text-gray-100 hover:bg-coolGray-200 dark:hover:bg-gray-600" data-bid-id="${swap.bid_id}">
@@ -394,8 +401,8 @@ const createSwapTableRow = async (swap) => {
                     <div class="flex items-center justify-center">
                         <span class="inline-flex mr-3 align-middle items-center justify-center w-18 h-20 rounded">
                             <img class="h-12"
-                                 src="/static/images/coins/${window.CoinManager.getCoinIcon(swap.coin_from)}"
-                                 alt="${swap.coin_from}"
+                                 src="/static/images/coins/${window.CoinManager.getCoinIcon(youGiveCoin)}"
+                                 alt="${youGiveCoin}"
                                  onerror="this.src='/static/images/coins/default.png'">
                         </span>
                         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
@@ -403,11 +410,12 @@ const createSwapTableRow = async (swap) => {
                         </svg>
                         <span class="inline-flex ml-3 align-middle items-center justify-center w-18 h-20 rounded">
                             <img class="h-12"
-                                 src="/static/images/coins/${window.CoinManager.getCoinIcon(swap.coin_to)}"
-                                 alt="${swap.coin_to}"
+                                 src="/static/images/coins/${window.CoinManager.getCoinIcon(youGetCoin)}"
+                                 alt="${youGetCoin}"
                                  onerror="this.src='/static/images/coins/default.png'">
                         </span>
                     </div>
+                    ${youLine}
                 </div>
             </td>
 

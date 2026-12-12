@@ -68,6 +68,7 @@ from .multibid import (
     PLAN_ID_LENGTH,
 )
 from .db import Concepts
+from .ui_market import offer_amounts, your_side
 
 
 def getFormData(post_string: str, is_json: bool):
@@ -740,6 +741,16 @@ def formatBids(swap_client, bids, filters) -> bytes:
                 bid_data.update(
                     {"tx_state_a": strTxState(b[7]), "tx_state_b": strTxState(b[8])}
                 )
+            if ci_to:
+                try:  # your side of the swap and its deal vs market (ui_market.py)
+                    amt_f, amt_t = offer_amounts(
+                        b[4], b[13], b[10], bool(b[12]), ci_from
+                    )
+                    bid_data["you"] = your_side(
+                        swap_client, b[2].hex(), b[6], b[9], b[14], amt_f, amt_t
+                    )
+                except Exception as e:
+                    swap_client.log.debug(f"your_side {b[2].hex()}: {e}")
             rv.append(bid_data)
     finally:
         swap_client.closeDB(db_cursor, commit=False)
@@ -1865,6 +1876,18 @@ def js_active(self, url_split, post_string, is_json) -> bytes:
                     "addr_from": bid.bid_addr if bid.was_received else offer.addr_from,
                     "was_sent": bid.was_sent,
                 }
+                try:  # your side of the swap and its deal vs market (ui_market.py)
+                    swap_data["you"] = your_side(
+                        swap_client,
+                        bid_id.hex(),
+                        bid.was_received,
+                        offer.coin_from,
+                        offer.coin_to,
+                        amount_from,
+                        amount_to,
+                    )
+                except Exception as e:
+                    swap_client.log.debug(f"your_side {bid_id.hex()}: {e}")
 
                 if offer.swap_type == SwapTypes.XMR_SWAP:
                     swap_data["tx_state_a"] = (

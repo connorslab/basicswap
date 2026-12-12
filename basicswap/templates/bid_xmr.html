@@ -38,6 +38,7 @@
       <div class="flex flex-wrap items-center gap-3 mb-3">
        <h2 class="text-4xl font-bold text-white tracking-tighter">Bid{% if debug_ui_mode == true %} (Debug UI: bid_xmr template){% endif %}</h2>
        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-600" id="bidtype">{% if data.was_sent and data.was_received %}Self bid{% elif data.was_sent %}You sent this bid{% elif data.was_received %}You received this bid{% endif %}{% if data.reverse_bid %} (Transposed){% endif %}</span>
+       {% if data.you %}<span class="px-3 py-1 text-xs font-semibold rounded-full {% if data.you.role == 'maker' %}bg-purple-600{% else %}bg-blue-600{% endif %} text-white" id="bid-role">{{ data.you.role_text }}</span>{% endif %}
        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-600">{% if data.evm_xmr_swap %}EVM escrow{% else %}Adaptor signature{% endif %}</span>
       </div>
       <p class="font-mono text-sm text-coolGray-200 dark:text-white break-all select-all">{{ bid_id }}</p>
@@ -97,6 +98,14 @@
      <span class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200" data-bid-state="Bid {{ data.bid_state }}"><span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>{{ data.bid_state }}</span>
      {% endif %}
      <p class="text-sm text-gray-600 dark:text-gray-200 md:text-right">{{ data.state_description }}</p>
+     {% if data.you %}{% set you = data.you %}
+     {% if you.deal_pct is not none %}
+     <span id="bid-deal" class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-semibold {% if you.deal_pct >= 0 %}bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200{% else %}bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200{% endif %}">{{ '%+.2f'|format(you.deal_pct) }}% vs market at start</span>
+     <p class="text-xs text-gray-500 dark:text-gray-300 md:text-right">Market then: 1 {{ you.get_ticker }} = {{ '%.8f'|format(you.market_price) }} {{ you.give_ticker }}<br>This swap: 1 {{ you.get_ticker }} = {{ '%.8f'|format(you.swap_price) }} {{ you.give_ticker }}<br>Price recorded {{ you.market_at | formatts }}{% if you.market_src %} · {{ you.market_src }}{% endif %}</p>
+     {% else %}
+     <span id="bid-deal" class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200" title="The market price is recorded when a swap starts. This one started before that was tracked.">Deal vs market: not recorded</span>
+     {% endif %}
+     {% endif %}
      <p class="text-sm text-gray-500 dark:text-gray-300"><span id="elapsed-time-label">Time elapsed</span>: <span id="elapsed-time-display" class="font-semibold text-gray-900 dark:text-white"></span></p>
     </div>
    </div>
