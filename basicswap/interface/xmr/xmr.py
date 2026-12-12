@@ -313,6 +313,7 @@ class XMRInterface(CoinInterface):
 
         if self._network == "regtest":
             self.rpc_wallet("auto_refresh", {"enable": True, "period": 1})
+        self._open_wallet_name = filename
 
     def initialiseWallet(
         self, key_view: bytes, key_spend: bytes, restore_height=None
@@ -398,6 +399,43 @@ class XMRInterface(CoinInterface):
             rv["verificationprogress"] = 0.0
 
         return rv
+
+    def refreshWallet(self, force: bool = False) -> None:
+        """Continue the scan from the wallet height.
+
+        Monero 0.18.5.4 treats a refresh with no start height as block 0.
+        A wallet whose chain cache starts later rejects that call.
+
+        A routine lookup skips the refresh when this wallet was already
+        scanned at the current daemon height. A send or spend passes
+        force=True so it still refreshes once before building a transaction.
+        """
+        height = int(self.rpc_wallet("get_height")["height"])
+        name = getattr(self, "_open_wallet_name", None)
+        daemon_height = None
+        if not force and height > 0:
+            try:
+                daemon_height = int(self.getChainHeight())
+            except Exception:
+                daemon_height = None
+            if (
+                daemon_height is not None
+                and getattr(self, "_refresh_mark", None) == (name, daemon_height)
+            ):
+                self._log.debug(
+                    f"Skipping {self.coin_name()} refresh at height {daemon_height}"
+                )
+                return
+        if height > 0:
+            self.rpc_wallet("refresh", {"start_height": height})
+        else:
+            self.rpc_wallet("refresh")
+        if daemon_height is None:
+            try:
+                daemon_height = int(self.getChainHeight())
+            except Exception:
+                daemon_height = height
+        self._refresh_mark = (name, daemon_height)
 
     def getChainHeight(self, full_output: bool = False):
         for i in range(self._num_chaininfo_retries):
@@ -609,7 +647,7 @@ class XMRInterface(CoinInterface):
         with self._mx_wallet:
             self.openWallet(self._wallet_filename)
             self._log.debug(f"Refreshing {self.coin_name()} wallet")
-            self.rpc_wallet("refresh")
+            self.refreshWallet(force=True)
 
             Kbv = self.getPubkey(kbv)
             shared_addr: str = xmr_util.encode_address(Kbv, Kbs, self._addr_prefix)
@@ -721,7 +759,7 @@ class XMRInterface(CoinInterface):
         """
         with self._mx_wallet:
             self.openWallet(self._wallet_filename)
-            self.rpc_wallet("refresh")
+            self.refreshWallet(force=True)
 
             destinations = [
                 {
@@ -786,7 +824,7 @@ class XMRInterface(CoinInterface):
                 self.openWallet(address_b58)
 
             self._log.debug(f"Refreshing {self.coin_name()} wallet")
-            self.rpc_wallet("refresh")
+            self.refreshWallet()
 
             """
             # Debug
@@ -914,7 +952,7 @@ class XMRInterface(CoinInterface):
                 self.openWallet(wallet_filename)
 
             self._log.debug(f"Refreshing {self.coin_name()} wallet")
-            self.rpc_wallet("refresh")
+            self.refreshWallet(force=True)
             rv = self.rpc_wallet("get_balance")
             try:
                 open_wallet_addr = self.rpc_wallet("get_address")["address"]
@@ -980,7 +1018,7 @@ class XMRInterface(CoinInterface):
         with self._mx_wallet:
             self.openWallet(self._wallet_filename)
             self._log.debug(f"Refreshing {self.coin_name()} wallet")
-            self.rpc_wallet("refresh")
+            self.refreshWallet(force=True)
 
             if sweepall:
                 balance = self.rpc_wallet("get_balance")
@@ -1061,7 +1099,7 @@ class XMRInterface(CoinInterface):
                         self.openWallet(address_b58)
 
                 self._log.debug(f"Refreshing {self.coin_name()} wallet")
-                self.rpc_wallet("refresh")
+                self.refreshWallet()
 
                 rv = self.rpc_wallet(
                     "get_transfers",
