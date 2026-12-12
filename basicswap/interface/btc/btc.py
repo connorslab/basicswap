@@ -1449,7 +1449,17 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         def try_get_fee_rate(self, conf_target):
 
             if self.useBackend():
-                return self._backend.estimateFee(conf_target), "electrum"
+                now = time.time()
+                cache_key = ("electrum", conf_target)
+                cached = self._rpc_fee_rate_cache.get(cache_key)
+                if cached is not None and now - cached[0] < FEE_RATE_CACHE_SECONDS:
+                    return cached[1]
+                fee_rate_and_src = (
+                    self._backend.estimateFee(conf_target),
+                    "electrum",
+                )
+                self._rpc_fee_rate_cache[cache_key] = (now, fee_rate_and_src)
+                return fee_rate_and_src
 
             now: float = time.time()
             cached = self._rpc_fee_rate_cache.get(conf_target)
