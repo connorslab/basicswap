@@ -586,11 +586,13 @@ def submit(args, state, template, endpoint, payload):
                 raise ValueError("Template settings changed before submission")
     response = read_json_api(endpoint, payload)
     if (endpoint == "offers/new" and isinstance(response, dict)
-            and response.get("code") == "invalid_offer_amount" and "offer_id" not in response):
+            and response.get("code") in ("invalid_offer_amount", "invalid_offer_lock")
+            and isinstance(response.get("error"), str) and response["error"]
+            and "offer_id" not in response):
         finish_submission(args, state)
         raise ValueError(response["error"])
     key = "offer_id" if endpoint == "offers/new" else "bid_id"
-    if not isinstance(response, dict) or not response.get(key):
+    if not isinstance(response, dict) or not response.get(key) or response.get("error"):
         raise ValueError(f"{endpoint} outcome uncertain. Check the order book before retrying.")
     # Caller records the ID and clears the intent in the same durable write.
     return response[key]
@@ -1300,7 +1302,9 @@ def process_offers(args, config, script_state) -> None:
                 {"offer_id": offer_id, "time": int(time.time())}
             )
         except Exception as e:
-            print(f"Error creating offer: {e}")
+            print(f"Error creating offer for {offer_template['name']}: {e}")
+            if script_state.get("pending_action"):
+                return
             continue
 
         max_seconds_between_offers = config["max_seconds_between_offers"]

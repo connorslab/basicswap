@@ -18,8 +18,10 @@ from pathlib import Path
 from decimal import Decimal, InvalidOperation
 from urllib import parse
 from basicswap import AMM_VERSION, amm_safety as safety
+from basicswap.basicswap_util import SwapTypes, TxLockTypes
 from basicswap.chainparams import Coins, chainparams
-from basicswap.util import format_amount
+from basicswap.util import InactiveCoin, format_amount
+from .page_offers import default_offer_swap_type, offer_time_lock_type
 from .util import getCoinName, listAvailableCoinsWithBalances
 
 AMM_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "createoffers.py"
@@ -1271,6 +1273,7 @@ def page_amm(self, _, post_string):
             "debug_ui_mode": swap_client.debug_ui,
             "coins": coins,
             "offer_minimums": offer_coin_minimums(swap_client.chain),
+            "offer_lock_limits": offer_lock_limits(swap_client, coins),
         },
     )
 
@@ -1355,6 +1358,48 @@ def amm_debug_api(swap_client, post_string, params=None):
 
 VALID_OFFER_MODES = ("legacy", "one_time", "fixed_total", "standing")
 MIN_OFFER_VALID_SECONDS = 600
+
+
+def offer_lock_limits(swap_client, coins):
+    limits = {}
+    for from_id, from_name, _ in coins:
+        limits[from_name] = {}
+        for to_id, to_name, _ in coins:
+            if from_id == to_id:
+                continue
+            pair = Coins(from_id), Coins(to_id)
+            swap_type = default_offer_swap_type(swap_client, *pair)
+            try:
+                swap_client.validateSwapType(*pair, swap_type)
+                lock_type = offer_time_lock_type(swap_client, swap_type, *pair)
+                if lock_type == TxLockTypes.SEQUENCE_LOCK_TIME:
+                    lower, upper = swap_client.min_sequence_lock_seconds, swap_client.max_sequence_lock_seconds
+                else:
+                    lower, upper = 4 * 3600, 96 * 3600
+                validate = swap_client.validateOfferLockValue
+                validate(swap_type, *pair, lock_type, upper)
+                try:
+                    validate(swap_type, *pair, lock_type, lower)
+                except ValueError:
+                    # Find the first accepted second when funding or release margins
+                    # raise the node minimum. The validator includes CSV rounding.
+                    high = upper
+                    while lower < high:
+                        mid = (lower + high) // 2
+                        try:
+                            validate(swap_type, *pair, lock_type, mid)
+                            high = mid
+                        except ValueError:
+                            lower = mid + 1
+            except (ValueError, InactiveCoin, KeyError):
+                continue
+            limits[from_name][to_name] = {
+                "min": lower, "max": upper,
+                "swap_type": {SwapTypes.EVM_XMR_SWAP: "evm_xmr_swap",
+                              SwapTypes.XMR_SWAP: "adaptor_sig",
+                              SwapTypes.SELLER_FIRST: "seller_first"}[swap_type],
+            }
+    return limits
 
 
 def offer_coin_minimums(chain):

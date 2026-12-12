@@ -114,6 +114,7 @@ from .util import (
     IncompatibleProtocol,
     LockedCoinError,
     OfferAmountError,
+    OfferLockError,
     RevokedOffer,
     TemporaryError,
     b2h,
@@ -4641,9 +4642,12 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             # Fails without a deployed contract, before a bid could
             evm_coin = evm_xmr_swap_1.evmCoin(self, coin_from_t, coin_to_t)
             evm_contract_address: str = self.ci(evm_coin).getContractAddress()
-        self.validateOfferLockValue(
-            swap_type, coin_from_t, coin_to_t, lock_type, lock_value
-        )
+        try:
+            self.validateOfferLockValue(
+                swap_type, coin_from_t, coin_to_t, lock_type, lock_value
+            )
+        except ValueError as exc:
+            raise OfferLockError(str(exc)) from exc
 
         valid_for_seconds: int = extra_options.get("valid_for_seconds", 60 * 60)
         self.validateOfferValidTime(

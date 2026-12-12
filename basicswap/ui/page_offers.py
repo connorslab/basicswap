@@ -81,6 +81,22 @@ def swap_type_from_string(str_swap_type: str) -> SwapTypes:
         raise ValueError("Unknown swap type")
 
 
+def default_offer_swap_type(swap_client, coin_from, coin_to):
+    if coin_from in swap_client.evm_contract_coins or coin_to in swap_client.evm_contract_coins:
+        return SwapTypes.EVM_XMR_SWAP
+    if coin_from in swap_client.coins_without_segwit and coin_to in swap_client.coins_without_segwit:
+        return SwapTypes.SELLER_FIRST
+    return SwapTypes.XMR_SWAP
+
+
+def offer_time_lock_type(swap_client, swap_type, coin_from, coin_to):
+    if swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP) or (
+        swap_client.coin_clients[coin_from]["use_csv"] and swap_client.coin_clients[coin_to]["use_csv"]
+    ):
+        return TxLockTypes.SEQUENCE_LOCK_TIME
+    return TxLockTypes.ABS_LOCK_TIME
+
+
 def parseOfferFormData(swap_client, form_data, page_data, options={}):
     errors = []
     parsed_data = {}
@@ -229,10 +245,8 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
 
     if have_data_entry(form_data, "subfee"):
         parsed_data["subfee"] = True
-    if (
-        parsed_data.get("coin_from") in swap_client.evm_contract_coins
-        or parsed_data.get("coin_to") in swap_client.evm_contract_coins
-    ):
+    default_type = default_offer_swap_type(swap_client, parsed_data.get("coin_from"), parsed_data.get("coin_to"))
+    if default_type == SwapTypes.EVM_XMR_SWAP:
         # EVM contract-escrow coins are only swappable via EVM_XMR_SWAP; force it
         # regardless of any requested type (they have no other valid swap type).
         page_data["swap_type"] = strSwapType(SwapTypes.EVM_XMR_SWAP)
@@ -242,15 +256,9 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
         page_data["swap_type"] = get_data_entry(form_data, "swap_type")
         parsed_data["swap_type"] = page_data["swap_type"]
         swap_type = swap_type_from_string(parsed_data["swap_type"])
-    elif (
-        parsed_data["coin_from"] in swap_client.coins_without_segwit
-        and parsed_data["coin_to"] in swap_client.coins_without_segwit
-    ):
-        parsed_data["swap_type"] = strSwapType(SwapTypes.SELLER_FIRST)
-        swap_type = SwapTypes.SELLER_FIRST
     else:
-        parsed_data["swap_type"] = strSwapType(SwapTypes.XMR_SWAP)
-        swap_type = SwapTypes.XMR_SWAP
+        parsed_data["swap_type"] = strSwapType(default_type)
+        swap_type = default_type
 
     if swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
         page_data["swap_style"] = "xmr"
@@ -398,18 +406,7 @@ def postNewOfferFromParsed(swap_client, parsed_data):
     ):
         swap_type = SwapTypes.XMR_SWAP
 
-    if swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
-        # All coins capable of segwit should be capable of csv; EVM_XMR_SWAP
-        # timing is enforced by the contract, not a script lock.
-        lock_type = TxLockTypes.SEQUENCE_LOCK_TIME
-    else:
-        if (
-            swap_client.coin_clients[parsed_data["coin_from"]]["use_csv"]
-            and swap_client.coin_clients[parsed_data["coin_to"]]["use_csv"]
-        ):
-            lock_type = TxLockTypes.SEQUENCE_LOCK_TIME
-        else:
-            lock_type = TxLockTypes.ABS_LOCK_TIME
+    lock_type = offer_time_lock_type(swap_client, swap_type, parsed_data["coin_from"], parsed_data["coin_to"])
 
     extra_options = {}
     lock_value: int = parsed_data.get("lock_seconds", -1)
