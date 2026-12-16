@@ -1207,9 +1207,11 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             if hasattr(self._backend, "setBackgroundMode"):
                 self._backend.setBackgroundMode(True)
             try:
+                wm = self.getWalletManager()
+                if wm and self._backend:
+                    wm.settlePendingTxs(self.coin_type(), self._backend)
                 self._queryElectrumWalletInfo(funded_only=not do_full_scan)
 
-                wm = self.getWalletManager()
                 if wm and self._backend:
                     wm.syncBalances(
                         self.coin_type(), self._backend, funded_only=not do_full_scan

@@ -540,14 +540,17 @@ class ElectrumBackend(WalletBackend):
             for stale in list(self._tx_detail_cache.keys())[:overflow]:
                 self._tx_detail_cache.pop(stale, None)
 
-    def getTransactionBatch(self, txids: list[str]) -> dict[str, dict | None]:
+    def getTransactionBatch(
+        self, txids: list[str], *, fresh: bool = False
+    ) -> dict[str, dict | None]:
         result = {}
         if not txids:
             return result
 
         missing = []
         for txid in txids:
-            cached = self._tx_detail_cache.get(txid)
+            # Cached details omit confirmations and can predate a reorg.
+            cached = None if fresh else self._tx_detail_cache.get(txid)
             if cached is not None:
                 result[txid] = cached
             else:
@@ -568,9 +571,13 @@ class ElectrumBackend(WalletBackend):
                 for txid, tx_info in zip(chunk, responses):
                     tx_info = self._transactionDetails(txid, tx_info)
                     result[txid] = tx_info if tx_info else None
-                    self._cacheConfirmedTx(txid, tx_info)
+                    if not fresh:
+                        self._cacheConfirmedTx(txid, tx_info)
             except Exception as e:
                 self._log.debug(f"getTransactionBatch chunk error: {e}")
+                if fresh:
+                    # The background reconciliation will retry on a later pass.
+                    continue
                 for txid in chunk:
                     if self._is_server_stopping():
                         break
