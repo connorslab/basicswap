@@ -12,7 +12,6 @@ transaction signing with a locally held private key.  Hardware-wallet
 signing (Ledger/Trezor) is out of scope for the initial integration.
 """
 
-import gzip
 import json
 import time
 import urllib.error
@@ -21,7 +20,6 @@ import zlib
 
 import socks
 
-from sockshandler import SocksiPyHandler
 
 from basicswap.interface.evm.codec import (
     keccak,
@@ -30,10 +28,19 @@ from basicswap.interface.evm.codec import (
     to_canonical_address,
     to_checksum_address,
 )
+from basicswap.base import (
+    DeadlineHTTPHandler,
+    DeadlineHTTPSHandler,
+    DeadlineSocksiPyHandler,
+)
 from basicswap.interface.evm.keys import sign_hash
 from basicswap.util import TemporaryError
+from basicswap.util.network import rpc_deadline
 
 TX_TYPE_EIP1559 = b"\x02"
+# Over ten times the largest response requested, a block's header with its tx hashes
+MAX_RPC_RESPONSE_BYTES = 8 * 1024 * 1024
+
 TX_FIELDS = (
     "chainId",
     "nonce",
@@ -45,6 +52,11 @@ TX_FIELDS = (
     "data",
     "accessList",
 )
+
+
+def gas_limit_for(estimate: int) -> int:
+    # estimate_gas can underestimate calls that transfer value (e.g. claim)
+    return (estimate * 5) // 4
 
 
 class EthRpcError(Exception):
@@ -134,6 +146,10 @@ def decode_tx(raw: bytes) -> dict:
     return tx
 
 
+class NoChainIdError(TemporaryError):
+    """An endpoint's eth_chainId reply held no chain id, it is asked again later."""
+
+
 class WrongChainError(Exception):
     pass
 
@@ -143,11 +159,17 @@ class HttpEndpoint:
         """proxy: (host, port) of a SOCKS5 proxy that resolves the host itself."""
         self.endpoint_uri = url
         self._timeout = timeout
-        handlers = []
-        if proxy is not None:
-            handlers.append(SocksiPyHandler(socks.PROXY_TYPE_SOCKS5, *proxy))
-        self._opener = urllib.request.build_opener(*handlers)
+        self._proxy = proxy
         self._request_id = 0
+
+    def _opener(self, deadline):
+        if self._proxy is not None:
+            return urllib.request.build_opener(
+                DeadlineSocksiPyHandler(deadline, socks.PROXY_TYPE_SOCKS5, *self._proxy)
+            )
+        return urllib.request.build_opener(
+            DeadlineHTTPHandler(deadline), DeadlineHTTPSHandler(deadline)
+        )
 
     def make_request(self, method: str, params) -> dict:
         self._request_id += 1
@@ -165,10 +187,23 @@ class HttpEndpoint:
             {"Content-Type": "application/json", "User-Agent": "jsonrpc"},
         )
         try:
-            with self._opener.open(request, timeout=self._timeout) as response:
-                data: bytes = response.read()
-                if response.headers.get("Content-Encoding") == "gzip":
-                    data = gzip.decompress(data)
+            with rpc_deadline(self._timeout) as deadline:
+                with self._opener(deadline).open(
+                    request, timeout=self._timeout
+                ) as response:
+                    data: bytes = response.read(MAX_RPC_RESPONSE_BYTES + 1)
+                    if len(data) > MAX_RPC_RESPONSE_BYTES:
+                        raise urllib.error.URLError("RPC response too large")
+                    if response.headers.get("Content-Encoding") == "gzip":
+                        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        data = inflater.decompress(data, MAX_RPC_RESPONSE_BYTES + 1)
+                        if (
+                            len(data) > MAX_RPC_RESPONSE_BYTES
+                            or inflater.unconsumed_tail
+                        ):
+                            raise urllib.error.URLError("RPC response too large")
+                        if not inflater.eof:
+                            raise urllib.error.URLError("Truncated gzip RPC response")
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             raise
         except (OSError, EOFError, zlib.error) as e:
@@ -202,8 +237,14 @@ class FailoverProvider:
         if self._chain_id is None or i in self._chain_ok:
             return
         if i not in self._wrong_chain:
-            result = self.providers[i].make_request("eth_chainId", []).get("result")
-            node_chain = None if result is None else int(result, 16)
+            response = self.providers[i].make_request("eth_chainId", [])
+            result = response.get("result") if isinstance(response, dict) else None
+            try:
+                node_chain: int = int(result, 16)
+            except (TypeError, ValueError):
+                raise NoChainIdError(
+                    f"{self.providers[i].endpoint_uri} gave no chain id: {result!r:.64}"
+                )
             if node_chain == self._chain_id:
                 self._chain_ok.add(i)
                 return
@@ -222,7 +263,7 @@ class FailoverProvider:
             try:
                 self._checkChain(i)
                 response = self.providers[i].make_request(method, params)
-            except WrongChainError as e:
+            except (WrongChainError, NoChainIdError) as e:
                 error = e
                 continue
             except Exception as e:
@@ -266,12 +307,25 @@ class EthRpcClient:
     def request(self, method: str, params=()):
         """The result of method; raises RpcError (RevertError for a revert)."""
         response = self.provider.make_request(method, list(params))
+        if not isinstance(response, dict):
+            raise TemporaryError(f"{method}: RPC response is not an object")
         error = response.get("error")
         if error is not None:
+            if not isinstance(error, dict):
+                error = {"message": str(error)}
             if "revert" in str(error.get("message", "")).lower():
                 raise RevertError(error)
             raise RpcError(error)
+        if "result" not in response:
+            raise TemporaryError(f"{method}: RPC response has no result")
         return response.get("result")
+
+    def requestValue(self, method: str, params=()):
+        """The result of a method that always returns one."""
+        result = self.request(method, params)
+        if result is None:
+            raise TemporaryError(f"{method}: RPC result is null")
+        return result
 
     # --- connection / chain ---
 
@@ -282,7 +336,7 @@ class EthRpcClient:
             return False
 
     def get_block_number(self) -> int:
-        return int(self.request("eth_blockNumber"), 16)
+        return int(self.requestValue("eth_blockNumber"), 16)
 
     def get_block(self, block="latest") -> dict:
         b = self.request("eth_getBlockByNumber", [_hex(block), False])
@@ -294,26 +348,32 @@ class EthRpcClient:
         return self.get_block()["timestamp"]
 
     def client_version(self) -> str:
-        return self.request("web3_clientVersion").splitlines()[0]
+        return self.requestValue("web3_clientVersion").splitlines()[0]
 
     def get_balance(self, address: str) -> int:
-        return int(self.request("eth_getBalance", [address, "latest"]), 16)
+        return int(self.requestValue("eth_getBalance", [address, "latest"]), 16)
 
     def get_transaction_count(self, address: str, block="latest") -> int:
-        return int(self.request("eth_getTransactionCount", [address, _hex(block)]), 16)
-
-    def get_code(self, address: str) -> bytes:
-        return _bytes(self.request("eth_getCode", [address, "latest"]))
-
-    def eth_call(self, to: str, data: bytes, block="latest") -> bytes:
-        return _bytes(
-            self.request("eth_call", [{"to": to, "data": _hex(data)}, _hex(block)])
+        return int(
+            self.requestValue("eth_getTransactionCount", [address, _hex(block)]), 16
         )
 
-    def gas_price(self) -> int:
-        return int(self.request("eth_gasPrice"), 16)
+    def get_code(self, address: str) -> bytes:
+        return _bytes(self.requestValue("eth_getCode", [address, "latest"]))
 
-    def _baseAndTip(self, capped: bool = True) -> tuple:
+    def eth_call(self, to: str, data: bytes, block="latest") -> bytes:
+        result: bytes = _bytes(
+            self.requestValue("eth_call", [{"to": to, "data": _hex(data)}, _hex(block)])
+        )
+        # Its callers decode a view function's return value, a node without the state answers 0x
+        if len(result) == 0:
+            raise TemporaryError("eth_call returned no data")
+        return result
+
+    def gas_price(self) -> int:
+        return int(self.requestValue("eth_gasPrice"), 16)
+
+    def base_and_tip(self, capped: bool = True) -> tuple:
         """Raises TemporaryError while the fee needed now is above max_fee_per_gas."""
         tip: int = (
             int(self.request("eth_maxPriorityFeePerGas"), 16)
@@ -332,14 +392,14 @@ class EthRpcClient:
             )
         return base, tip
 
-    def _capFee(self, fee: int) -> int:
+    def cap_fee(self, fee: int) -> int:
         return fee if self.max_fee_per_gas is None else min(fee, self.max_fee_per_gas)
 
     def fee_params(self, capped: bool = True) -> dict:
         """EIP-1559 fees with room for the base fee to double; only base fee plus tip is paid."""
-        base, tip = self._baseAndTip(capped)
+        base, tip = self.base_and_tip(capped)
         return {
-            "maxFeePerGas": self._capFee(2 * base + tip) if capped else 2 * base + tip,
+            "maxFeePerGas": self.cap_fee(2 * base + tip) if capped else 2 * base + tip,
             "maxPriorityFeePerGas": tip,
         }
 
@@ -347,15 +407,15 @@ class EthRpcClient:
         """Fees paid in full, so a transfer of balance minus gas * fee empties the
         account: a tip equal to the cap means no refund. Covers one block of base
         fee rise."""
-        base, tip = self._baseAndTip()
-        fee: int = self._capFee(base * 9 // 8 + tip)
+        base, tip = self.base_and_tip()
+        fee: int = self.cap_fee(base * 9 // 8 + tip)
         return {"maxFeePerGas": fee, "maxPriorityFeePerGas": fee}
 
     def replacement_fees(self, raw: bytes):
         """Fees to re-sign raw with, uncapped: the price now and at least 1/8 above
         its own on both; None while it still pays the price now."""
         tx = decode_tx(raw)
-        base, tip = self._baseAndTip(capped=False)
+        base, tip = self.base_and_tip(capped=False)
         if tx["maxFeePerGas"] >= base + tip and tx["maxPriorityFeePerGas"] >= tip:
             return None
         return {
@@ -412,8 +472,7 @@ class EthRpcClient:
                 )
             except Exception as e:
                 raise EthRpcError(self._describe_error(e, error_decoder))
-            # estimate_gas can underestimate calls that transfer value (e.g. claim)
-            gas_limit = (estimated * 5) // 4
+            gas_limit = gas_limit_for(estimated)
 
         txn = {
             "chainId": self.chain_id,

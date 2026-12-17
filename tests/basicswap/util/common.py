@@ -18,7 +18,7 @@ from urllib.request import urlopen
 
 from basicswap.basicswap_util import BidStates
 from basicswap.chainparams import Coins, chainparams, xmr_based_coins
-from basicswap.rpc import callrpc
+from basicswap.rpc import callrpc, close_rpc_connections
 from basicswap.util import toBool
 from basicswap.util import toBool as make_boolean  # noqa: F401
 from basicswap.contrib.rpcauth import generate_salt, password_to_hmac
@@ -325,6 +325,7 @@ def checkForks(ro):
 
 
 def stopDaemons(daemons):
+    close_rpc_connections()
     for d in daemons:
         logging.info(f"Interrupting {d.handle.pid}")
         signal_type = signal.SIGTERM if os.name == "nt" else signal.SIGINT

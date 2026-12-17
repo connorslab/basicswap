@@ -47,6 +47,7 @@ from basicswap.rpc_xmr import (
 )
 from basicswap.rpc import (
     callrpc,
+    close_rpc_connections,
 )
 from tests.basicswap.util.common import (
     BASE_RPC_PORT,
@@ -225,6 +226,8 @@ def updateThreadDCR(cls):
 
 
 def signal_handler(self, sig, frame):
+    if self.delay_event.is_set():
+        return
     os.write(sys.stdout.fileno(), f"Signal {sig} detected.\n".encode("utf-8"))
     self.delay_event.set()
 
@@ -613,8 +616,6 @@ def applyMessageNetworksConfig(settings, i, bridges=None) -> bool:
         networks[0]["bridged"] = [{"type": t} for t in bridges]
 
     settings["networks"] = networks
-    if len(networks) > 1 or bridges:
-        settings["smsg_payload_version"] = 2
     return True
 
 
@@ -660,6 +661,11 @@ class BaseTestWithPrepare(unittest.TestCase):
     doge_addr = None
     btcb2_addr = None
     test_coins_list = TEST_COINS_LIST.split(",")
+
+    def setUp(self):
+        if self.delay_event.is_set():
+            self.skipTest("Test stopped")
+        super().setUp()
 
     @classmethod
     def modifyConfig(cls, test_path, i):
@@ -736,6 +742,7 @@ class BaseTestWithPrepare(unittest.TestCase):
             cls.update_thread_xmr.join()
         if cls.update_thread_dcr:
             cls.update_thread_dcr.join()
+        close_rpc_connections()
         for p in cls.processes:
             p.terminate()
         for p in cls.processes:

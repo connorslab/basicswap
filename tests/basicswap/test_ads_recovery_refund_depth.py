@@ -104,6 +104,9 @@ def make_offer():
 
 
 class StubCIA:
+    def coin_type(self):
+        return Coins.BTC
+
     def __init__(
         self, blocks_confirmed=2, refund_chain_info=None, have_signed_refund=False
     ):

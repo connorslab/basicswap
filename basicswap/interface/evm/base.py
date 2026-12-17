@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 from basicswap.db import EvmSignedTx, EvmWalletTx
 from basicswap.interface.base import CoinInterface, Curves
 from basicswap.interface.evm.codec import (
+    AbiDataTooShort,
     abi_decode,
     abi_encode,
     function_signature_to_4byte_selector,
@@ -38,7 +39,13 @@ from basicswap.interface.evm.codec import (
     to_checksum_address,
 )
 from basicswap.interface.evm.keys import LocalAccount
-from basicswap.interface.evm.rpc import EthRpcClient, EthRpcError, RevertError, RpcError
+from basicswap.interface.evm.rpc import (
+    EthRpcClient,
+    EthRpcError,
+    RevertError,
+    RpcError,
+    gas_limit_for,
+)
 from basicswap.interface.evm.swapcreator import SwapContract, SwapCreator
 from basicswap.interface.evm.swapfactory import SwapFactory
 from basicswap.util import TemporaryError
@@ -113,7 +120,7 @@ class EVMInterface(CoinInterface):
         return 32
 
     def __init__(self, coin_settings, network, swap_client=None, **kwargs):
-        super().__init__(network, **kwargs)
+        super().__init__(network, coin_settings=coin_settings, **kwargs)
         self._swap_client = swap_client
         self._log = swap_client.log if swap_client and swap_client.log else logging
 
@@ -263,7 +270,10 @@ class EVMInterface(CoinInterface):
             self._blocklist_function
         ) + abi_encode(["address"], [address])
         result = self.rpc.eth_call(self._blocklist, data)
-        return abi_decode(["bool"], result)[0]
+        try:
+            return abi_decode(["bool"], result)[0]
+        except AbiDataTooShort as e:
+            raise TemporaryError(f"Blocklist check: {e}")
 
     def getMaxFeePerGas(self):
         return self._max_fee_per_gas
@@ -487,8 +497,9 @@ class EVMInterface(CoinInterface):
     WITHDRAW_GAS = 21000
     # Design of the swaps this coin starts; gas constants come from it
     SWAP_CONTRACT = SwapCreator
-    # The gas drip covers a claim at this multiple of the gas price
-    DRIP_GAS_PRICE_MULTIPLE = 2
+    # The claim comes ~2 minutes after the drip; on Ethereum (~10 blocks) 4 full
+    # blocks of base fee rise (+60%) covered all but ~1% of them (Dec 2026)
+    DRIP_BASE_FEE_RISE_BLOCKS = 4
     # Kept per open swap so its refund can be sent and bumped through a spike,
     # priced at the higher of this multiple of the gas price and the fee cap
     REFUND_RESERVE_PRICE_MULTIPLE = 4
@@ -526,11 +537,15 @@ class EVMInterface(CoinInterface):
         """Most a plain transfer can cost at the capped fee."""
         return self.WITHDRAW_GAS * self.rpc.fee_params()["maxFeePerGas"]
 
-    def dripGasCost(self, gas_price: int = None) -> int:
-        """Wei the gas drip sends for one claim."""
-        if gas_price is None:
-            gas_price = self.rpc.gas_price()
-        return self.SWAP_CONTRACT.CLAIM_GAS * gas_price * self.DRIP_GAS_PRICE_MULTIPLE
+    def dripGasCost(self, base_fee: int = None) -> int:
+        """Wei a claim must hold for the node to accept it, once the base fee has
+        risen for DRIP_BASE_FEE_RISE_BLOCKS full blocks."""
+        tip: int = 0
+        if base_fee is None:
+            base_fee, tip = self.rpc.base_and_tip()
+        n: int = self.DRIP_BASE_FEE_RISE_BLOCKS
+        max_fee: int = self.rpc.cap_fee(2 * base_fee * 9**n // 8**n + tip)
+        return gas_limit_for(self.SWAP_CONTRACT.CLAIM_GAS) * max_fee
 
     def refundReserve(self, gas_price: int = None) -> int:
         """Coin units kept back per open swap where we're the EVM side."""
@@ -538,7 +553,7 @@ class EVMInterface(CoinInterface):
             gas_price = self.rpc.gas_price()
         price: int = max(
             gas_price * self.REFUND_RESERVE_PRICE_MULTIPLE,
-            self.MAX_FEE_PER_GAS or 0,
+            self._max_fee_per_gas or 0,
         )
         return self.fromWei(self.SWAP_CONTRACT.REFUND_GAS * price, round_up=True)
 

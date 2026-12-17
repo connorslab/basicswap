@@ -6,6 +6,9 @@
 
 import importlib.util
 import os
+import json
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -67,6 +70,23 @@ class ReconcileStateKeysTest(unittest.TestCase):
         changed = reconcile_state_keys(config, state)
         self.assertTrue(changed)
         self.assertEqual(state["bids"], {"bid_1": [{"bid_id": "aa", "active": True}]})
+
+
+class StaticAddressTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "AMM workers use file locks")
+    def test_static_address_respects_template_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "offers.json"
+            config = {"offers": [{"id": "maker", "address": "static"}]}
+            path.write_text(json.dumps(config))
+            args = SimpleNamespace(configfile=str(path), config_snapshot=path.read_bytes())
+            createoffers.saveTemplateAddress(args, "maker", "first")
+            self.assertEqual(args.config_snapshot, path.read_bytes())
+            self.assertEqual(json.loads(args.config_snapshot)["offers"][0]["address"], "first")
+            path.write_text(json.dumps({"offers": []}))
+            with self.assertRaisesRegex(ValueError, "settings changed"):
+                createoffers.saveTemplateAddress(args, "maker", "second")
+            self.assertEqual(json.loads(path.read_bytes()), {"offers": []})
 
 
 class OfferBookRateTest(unittest.TestCase):

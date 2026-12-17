@@ -65,15 +65,23 @@ def filterValidRates(rates: dict) -> dict:
     return valid
 
 
-def getExchangeName(coin_id: int, exchange_name: str):
-    # Handle coin variants that use base coin chainparams
-    use_coinid = coin_id
-    if coin_id == Coins.PART_ANON or coin_id == Coins.PART_BLIND:
-        use_coinid = Coins.PART
-    elif coin_id == Coins.LTC_MWEB:
-        use_coinid = Coins.LTC
+def priceCoin(coin_id) -> int:
+    # Coin variants are priced as their base coin
+    coin_id = int(coin_id)
+    if coin_id in (Coins.PART_ANON, Coins.PART_BLIND):
+        return int(Coins.PART)
+    if coin_id == Coins.LTC_MWEB:
+        return int(Coins.LTC)
+    return coin_id
 
-    return chainparams[use_coinid]["rate_ids"].get(exchange_name)
+
+def readPriceURL(swap_client, url: str, headers: dict, data: bytes | None = None):
+    timeout: int = 15 if swap_client.use_tor_proxy else 5
+    return swap_client.readURL(url, timeout=timeout, headers=headers, data=data)
+
+
+def getExchangeName(coin_id: int, exchange_name: str):
+    return chainparams[priceCoin(coin_id)]["rate_ids"].get(exchange_name)
 
 
 def fetchCoinGeckoRates(
@@ -89,7 +97,7 @@ def fetchCoinGeckoRates(
     root, headers = swap_client._coingeckoAuth()
     url = f"{root}/simple/price?ids={coin_ids}&vs_currencies={ticker_to}&include_24hr_vol=true&include_24hr_change=true&include_last_updated_at=true"
 
-    js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+    js = json.loads(readPriceURL(swap_client, url, headers))
 
     rates = {}
     stale = []
@@ -121,7 +129,7 @@ def fetchKrakenRates(
         return {}
 
     url = f"https://api.kraken.com/0/public/Ticker?pair={','.join(pair_map)}"
-    js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+    js = json.loads(readPriceURL(swap_client, url, headers))
     ensure(not js.get("error"), f"Kraken error: {js.get('error')}")
 
     rates = {}
@@ -146,7 +154,7 @@ def fetchKuCoinRates(
             continue
         url = f"https://api.kucoin.com/api/v1/market/stats?symbol={symbol}"
         try:
-            js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+            js = json.loads(readPriceURL(swap_client, url, headers))
         except urllib.error.HTTPError as e:
             if swap_client.isRateLimitError(e):
                 raise
@@ -183,10 +191,10 @@ def fetchHyperliquidRates(
         return {}
 
     meta, ctxs = json.loads(
-        swap_client.readURL(
+        readPriceURL(
+            swap_client,
             "https://api.hyperliquid.xyz/info",
-            timeout=5,
-            headers=headers,
+            headers,
             data=b'{"type":"metaAndAssetCtxs"}',
         )
     )
@@ -217,7 +225,7 @@ def fetchMexcRates(
             continue
         url = f"https://api.mexc.com/api/v3/ticker/24hr?symbol={symbol}"
         try:
-            js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+            js = json.loads(readPriceURL(swap_client, url, headers))
         except urllib.error.HTTPError as e:
             if swap_client.isRateLimitError(e):
                 raise
@@ -251,7 +259,7 @@ def fetchCoinLoreRates(
         return {}
 
     url = f"https://api.coinlore.net/api/ticker/?id={','.join(id_map)}"
-    js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+    js = json.loads(readPriceURL(swap_client, url, headers))
 
     rates = {}
     for v in js:
@@ -279,7 +287,7 @@ def fetchCoinPaprikaRates(
             continue
         url = f"https://api.coinpaprika.com/v1/tickers/{paprika_id}?quotes={ticker_to}"
         try:
-            js = json.loads(swap_client.readURL(url, timeout=5, headers=headers))
+            js = json.loads(readPriceURL(swap_client, url, headers))
         except urllib.error.HTTPError as e:
             if swap_client.isRateLimitError(e):
                 raise
@@ -308,9 +316,7 @@ def fetchNeroswapRates(
     ensure(currency_to == Fiat.USD, "neroswap rates are USD only")
     headers = {"User-Agent": "Mozilla/5.0", "Connection": "close"}
     js = json.loads(
-        swap_client.readURL(
-            "https://prices.neroswap.com/v1/prices", timeout=5, headers=headers
-        )
+        readPriceURL(swap_client, "https://prices.neroswap.com/v1/prices", headers)
     )
     if dt.datetime.fromisoformat(js["fetched_at"]).timestamp() < oldest_valid_update:
         swap_client.log.debug(f"Ignoring stale neroswap.com rates: {js['fetched_at']}")

@@ -64,7 +64,9 @@ from basicswap.network.bsx_network import networkTypeToID
 from basicswap.network.util import getMsgPubkey
 from . import ProtocolInterface
 
-PROTOCOL_VERSION_EVM_XMR = 1
+PROTOCOL_VERSION_EVM_XMR = 2
+# Peers at this version or later read smsg 2.3
+PROTOCOL_VERSION_EVM_XMR_HEADER_SIGNED = 2
 MINPROTO_VERSION_EVM_XMR = 1
 MIN_LOCK_SECONDS = 4 * 60 * 60
 
@@ -242,13 +244,13 @@ def _gasRequest(self, evm_coin) -> int:
 
 
 def _assemblePeerDleag(
-    self, ci_xmr, cursor, bid, evm_swap, msg_type, addr_from, addr_to
+    self, ci_xmr, cursor, bid, evm_swap, msg_type, addr_from, addr_to, header_signed
 ) -> None:
     if ci_xmr.curve_type() != Curves.ed25519:
         return
     if len(evm_swap.peer_dleag) < ci_xmr.lengthDLEAG():
         evm_swap.peer_dleag += self.splitDleag(
-            cursor, bid.bid_id, msg_type, addr_from, addr_to, evm_swap
+            cursor, bid.bid_id, msg_type, addr_from, addr_to, evm_swap, header_signed
         )
 
 
@@ -516,7 +518,7 @@ def postEvmXmrBid(
         )
 
         bid = Bid(
-            protocol_version=PROTOCOL_VERSION_EVM_XMR,
+            protocol_version=self.bidProtocolVersion(PROTOCOL_VERSION_EVM_XMR),
             active_ind=1,
             offer_id=offer_id,
             amount=amount,
@@ -534,6 +536,7 @@ def postEvmXmrBid(
         we_are_evm: bool = weAreEvmSide(self, offer, bid)
         ci_evm = self.ci(evm_coin)
         ci_xmr = _xmrInterface(self, offer)
+        ci_evm.rpc.base_and_tip()
         if we_are_evm:
             ensureEvmFunds(self, evm_coin, amount_to)
         else:
@@ -562,7 +565,7 @@ def postEvmXmrBid(
 
         split_size_init, _ = evm_swap.getMsgSplitInfo()
         msg_buf = EvmXmrBidMessage()
-        msg_buf.protocol_version = PROTOCOL_VERSION_EVM_XMR
+        msg_buf.protocol_version = bid.protocol_version
         msg_buf.offer_msg_id = offer_id
         msg_buf.time_valid = valid_for_seconds
         msg_buf.amount = amount
@@ -571,8 +574,7 @@ def postEvmXmrBid(
         msg_buf.kbv = evm_swap.evm_kbv if we_are_evm else evm_swap.xmr_kbv
         msg_buf.kbs_dleag = dleag[:split_size_init]
         msg_buf.gas_request = 0 if we_are_evm else _gasRequest(self, evm_coin)
-        if offer.smsg_payload_version and offer.smsg_payload_version > 1:
-            msg_buf.message_nets = self.getMessageNetsString()
+        msg_buf.message_nets = self.getMessageNetsString()
 
         payload_hex = (
             str.format("{:02x}", MessageTypes.EVM_XMR_BID_FL) + msg_buf.to_bytes().hex()
@@ -584,9 +586,10 @@ def postEvmXmrBid(
             payload_hex,
             msg_valid,
             cursor,
+            linked_type=Concepts.BID,
             timestamp=bid_created_at,
             message_nets=bid.message_nets,
-            payload_version=offer.smsg_payload_version,
+            header_signed=self.headerSignedForPeers(offer, bid),
         )
         bid.bid_id = bid_id
         evm_swap.bid_id = bid_id
@@ -600,8 +603,8 @@ def postEvmXmrBid(
             {},
             cursor,
             message_nets=bid.message_nets,
-            payload_version=offer.smsg_payload_version,
             parent_msg_id=bid_id,
+            header_signed=self.headerSignedForPeers(offer, bid),
         )
         bid.setState(BidStates.BID_SENT)
         self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
@@ -625,6 +628,7 @@ def processEvmXmrBid(self, msg) -> None:
     offer = self.getOffer(offer_id)
     ensure(offer and offer.was_sent, f"Offer not found: {self.log.id(offer_id)}")
     ensure(offer.swap_type == SwapTypes.EVM_XMR_SWAP, "Bid/offer swap type mismatch")
+    self.ensureHeaderSigned(msg, offer, bid_data.protocol_version)
     bid_rate: int = self.validateIncomingBid(msg, offer, bid_data, now)
     ensure(
         bid_data.protocol_version >= MINPROTO_VERSION_EVM_XMR,
@@ -640,6 +644,11 @@ def processEvmXmrBid(self, msg) -> None:
         self.getBid(bid_id, with_txns=False) is None,
         f"Duplicate bid: {self.log.id(bid_id)}",
     )
+    if self.receivingBidsFull(offer_id, msg["from"]):
+        self.log.info(
+            f"Ignoring EVM<->XMR bid {self.log.id(bid_id)}, offer {self.log.id(offer_id)} has too many bids still being received."
+        )
+        return
     bid = Bid(
         active_ind=1,
         bid_id=bid_id,
@@ -677,7 +686,7 @@ def processEvmXmrBid(self, msg) -> None:
         self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
         self.addMessageNetworkLink(
             Concepts.BID,
-            offer_id,
+            bid_id,
             MessageNetworkLinkTypes.RECEIVED_ON,
             networkTypeToID(msg.get("type", "smsg")),
             cursor,
@@ -706,6 +715,7 @@ def receiveEvmXmrBid(self, bid, cursor) -> None:
         XmrSplitMsgTypes.BID,
         bid.bid_addr,
         offer.addr_from,
+        self.headerSignedForPeers(offer, bid),
     )
     _checkPeerKeys(self, ci_xmr, evm_swap, peer_is_evm, offer.offer_id)
 
@@ -755,6 +765,7 @@ def acceptEvmXmrBid(self, bid_id: bytes, cursor=None) -> None:
 
         we_are_evm: bool = weAreEvmSide(self, offer, bid)
         ci_xmr = _xmrInterface(self, offer)
+        self.ci(evm_swap.evm_coin).rpc.base_and_tip()
         # Adaptor-sig funds its lock tx here; the escrow and the follower's lock
         # are sent after the accept
         if we_are_evm:
@@ -805,8 +816,10 @@ def acceptEvmXmrBid(self, bid_id: bytes, cursor=None) -> None:
             payload_hex,
             msg_valid,
             use_cursor,
+            linked_type=Concepts.BID,
+            linked_id=bid_id,
             message_nets=bid.message_nets,
-            payload_version=offer.smsg_payload_version,
+            header_signed=self.headerSignedForPeers(offer, bid),
         )
         self.addMessageLink(
             Concepts.BID,
@@ -825,8 +838,8 @@ def acceptEvmXmrBid(self, bid_id: bytes, cursor=None) -> None:
             {},
             use_cursor,
             message_nets=bid.message_nets,
-            payload_version=offer.smsg_payload_version,
             parent_msg_id=accept_msg_id,
+            header_signed=self.headerSignedForPeers(offer, bid),
         )
 
         bid.setState(BidStates.BID_ACCEPTED)
@@ -855,6 +868,7 @@ def processEvmXmrBidAccept(self, msg) -> None:
         ensure(bid.state == BidStates.BID_SENT, f"Unexpected bid state {bid.state}")
         offer = self.queryOne(Offer, cursor, {"offer_id": bid.offer_id})
         ensure(offer, f"Offer not found: {self.log.id(bid.offer_id)}.")
+        self.ensureHeaderSigned(msg, offer, bid.protocol_version)
         ensure(msg["to"] == bid.bid_addr, "Received on incorrect address")
         ensure(msg["from"] == offer.addr_from, "Sent from incorrect address")
         ensure(len(msg_data.kbs_dleag) <= 16000, "Invalid kbs_dleag size")
@@ -902,6 +916,7 @@ def receiveEvmXmrBidAccept(self, bid, cursor) -> None:
         XmrSplitMsgTypes.BID_ACCEPT,
         offer.addr_from,
         bid.bid_addr,
+        self.headerSignedForPeers(offer, bid),
     )
     _checkPeerKeys(self, ci_xmr, evm_swap, peer_is_evm, offer.offer_id)
     _checkDistinctKeys(self, ci_xmr, evm_swap)
@@ -935,6 +950,7 @@ def processEvmXmrLock(self, msg) -> None:
         ensure(evm_swap, f"EVM<->XMR swap not found: {self.log.id(bid_id)}.")
         offer = self.queryOne(Offer, cursor, {"offer_id": bid.offer_id})
         ensure(offer, f"Offer not found: {self.log.id(bid.offer_id)}.")
+        self.ensureHeaderSigned(msg, offer, bid.protocol_version)
         ensure(weAreEvmSide(self, offer, bid) is False, "Lock msg for EVM side")
         addr_from: str = offer.addr_from if bid.was_sent else bid.bid_addr
         addr_to: str = bid.bid_addr if bid.was_sent else offer.addr_from
@@ -1136,8 +1152,10 @@ def sendEvmLock(self, bid_id: bytes, cursor) -> None:
         payload_hex,
         msg_valid,
         cursor,
+        linked_type=Concepts.BID,
+        linked_id=bid_id,
         message_nets=bid.message_nets,
-        payload_version=offer.smsg_payload_version,
+        header_signed=self.headerSignedForPeers(offer, bid),
     )
 
     bid.setState(BidStates.XMR_SWAP_SCRIPT_COIN_LOCKED)
@@ -1536,6 +1554,13 @@ def sendGasDrip(self, bid_id: bytes, cursor) -> None:
         return
     ci_evm = self.ci(evm_swap.evm_coin)
     rpc = ci_evm.rpc
+    shortfall: int = ci_evm.dripGasCost() - rpc.get_balance(evm_swap.xmr_side_addr)
+    # A drip already signed may be what covers it
+    if shortfall <= 0 and ci_evm.signedHandle(bid_id, "gas_drip") is None:
+        evm_swap.gas_request = 0
+        self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
+        self.log.info(f"XMR side holds its claim gas for bid {self.log.id(bid_id)}")
+        return
     try:
         # Signed once, so a retry can't pay twice
         receipt = ci_evm.sendTx(
@@ -1543,7 +1568,7 @@ def sendGasDrip(self, bid_id: bytes, cursor) -> None:
                 ci_evm.account.address,
                 ci_evm.account.key,
                 evm_swap.xmr_side_addr,
-                min(evm_swap.gas_request, ci_evm.dripGasCost()),
+                max(0, shortfall),
                 tx_nonce,
             ),
             "gas_drip",
@@ -1802,9 +1827,9 @@ def refundEvmLock(self, bid_id: bytes, cursor) -> None:
         return
     deadline: int = evm_swap.timeout1 if early else evm_swap.timeout3
     margin: int = self._sc_lock_release_min_margin
-    # The late window closes a margin before timeout3, so in its last margin a
-    # price above the cap must not keep the refund unsigned
-    capped: bool = not early and now < deadline - 2 * margin
+    # Each refund window closes a margin before its deadline, so in its last
+    # margin a price above the cap must not keep the refund unsigned
+    capped: bool = now < deadline - 2 * margin
     try:
         # Unsent by timeout1, the XMR side can claim without having locked
         receipt = ci_evm.sendTx(

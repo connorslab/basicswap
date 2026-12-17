@@ -39,8 +39,13 @@ class ValidateSwapTypeTest(unittest.TestCase):
         self._validate(Coins.ETH, Coins.XMR, SwapTypes.EVM_XMR_SWAP)
         self._validate(Coins.XMR, Coins.ETH, SwapTypes.EVM_XMR_SWAP)
 
-    def test_accepts_evm_with_any_non_evm_coin(self):
-        for coin in (Coins.BTC, Coins.LTC, Coins.PART, Coins.WOW):
+    def test_rejects_offline_signer(self):
+        for pair in ((Coins.PART, Coins.ETH), (Coins.ETH, Coins.PART)):
+            with self.assertRaisesRegex(ValueError, "offline signing wallet"):
+                self._validate(*pair, SwapTypes.EVM_XMR_SWAP)
+
+    def test_accepts_evm_with_tradable_non_evm_coin(self):
+        for coin in (Coins.BTC, Coins.LTC, Coins.BTCB2, Coins.WOW):
             self._validate(Coins.ETH, coin, SwapTypes.EVM_XMR_SWAP)
             self._validate(coin, Coins.ETH, SwapTypes.EVM_XMR_SWAP)
 

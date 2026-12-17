@@ -24,6 +24,8 @@ from .chainparams import (
 # which lowered the incremental relay fee to 100 sat/kvB
 ADAPTOR_SIG_LOCK_SPEND_FEE_BUFFER = 12  # sats
 
+PRICE_TRADING_MAX_AGE = 60  # >= PRICE_REFRESH_MIN_GAP, or trading reads can't refresh
+
 
 class TxLockTypes(IntEnum):
     SEQUENCE_LOCK_BLOCKS = 1
@@ -270,6 +272,7 @@ class EventLogTypes(IntEnum):
     EVM_LOCK_TX_READY = auto()
     EVM_GAS_DRIP_TX_PUBLISHED = auto()
     EVM_LOCK_TX_SENT = auto()
+    SMSG_SEND_FAILED = auto()
 
 
 class XmrSplitMsgTypes(IntEnum):
@@ -691,6 +694,8 @@ def describeEventEntry(event_type, event_msg):
         return "EVM escrow refund tx published"
     if event_type == EventLogTypes.EVM_GAS_DRIP_TX_PUBLISHED:
         return "EVM claim gas sent to the XMR side"
+    if event_type == EventLogTypes.SMSG_SEND_FAILED:
+        return "Failed to send message: " + event_msg
 
 
 def getVoutByAddress(txjs, p2sh):

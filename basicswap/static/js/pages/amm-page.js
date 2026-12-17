@@ -268,12 +268,10 @@
       }
 
       for (const offer of enabledOffers) {
-        if (!offer.amount_step) {
-          return { success: false, error: `Offer "${offer.name}" is missing required Amount Step (privacy feature).` };
+        const result = window.AmmTemplateValidation.validateOffer(offer);
+        if (!result.valid) {
+          return { success: false, error: `Offer "${offer.name}": ${result.errors[0]}` };
         }
-
-        const sizeError = window.AmmTemplateValidation.offerSizeError(offer);
-        if (sizeError) return { success: false, error: `Offer "${offer.name}": ${sizeError}` };
       }
 
       return { success: true };

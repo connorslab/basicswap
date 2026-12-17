@@ -164,6 +164,7 @@ class FakeOffer:
         b_fee_rate: int = 0,
     ):
         self.offer_id = offer_id
+        self.addr_from = "maker"
         self.coin_from = coin_from
         self.coin_to = coin_to
         self.amount_from = units(amount_from, coin_from)
@@ -255,7 +256,7 @@ class FakeSwapClient:
             and int(o.coin_to) == filters["coin_to"]
         ]
 
-    def lookupRates(self, coin_from, coin_to):
+    def lookupRates(self, coin_from, coin_to, max_age=None, wait=False):
         if self.market_rate is None:
             raise ValueError("oracle unavailable")
         return {
@@ -263,6 +264,9 @@ class FakeSwapClient:
                 "rate_inferred": format_amount(self.market_rate, EXP[Coins(coin_to)])
             }
         }
+
+    def getBidAddressForMaker(self, offer_addr: str):
+        return None
 
     def getOffer(self, offer_id: bytes):
         for o in self.offers:

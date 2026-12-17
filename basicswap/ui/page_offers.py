@@ -133,8 +133,11 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
         errors.append("Amount From")
 
     try:
-        if options.get("add_min_bid_amt") and not have_data_entry(form_data, "amt_bid_min"):
-            parsed_data["amt_bid_min"] = ci_from.min_amount()
+        if not have_data_entry(form_data, "amt_bid_min") and not options.get("wizard_defaults"):
+            if options.get("add_min_bid_amt", False) is True:
+                parsed_data["amt_bid_min"] = ci_from.min_amount()
+            else:
+                raise ValueError("missing")
         else:
             bid_min = get_data_entry_or(form_data, "amt_bid_min", "")
             if not bid_min and options.get("wizard_defaults"):
@@ -1177,6 +1180,15 @@ def page_offer(self, url_split: list[str], post_string: str) -> bytes:
             bid_can_subfee = False
         data["bid_can_subfee"] = bid_can_subfee
 
+    addrs = None
+    if show_bid_form is not None:
+        addrs = swap_client.listSMSGAddresses("bid")
+        maker_bid_addr = swap_client.getBidAddressForMaker(offer.addr_from)
+        if maker_bid_addr is not None:
+            addrs = [a for a in addrs if a[0] != maker_bid_addr]
+            addrs.insert(0, (maker_bid_addr, "(used with this maker)"))
+            data.setdefault("nb_addr_from", maker_bid_addr)
+
     template = server.env.get_template("offer.html")
     return self.render_template(
         template,
@@ -1187,9 +1199,7 @@ def page_offer(self, url_split: list[str], post_string: str) -> bytes:
             "err_messages": err_messages,
             "data": data,
             "bids": formatted_bids,
-            "addrs": (
-                None if show_bid_form is None else swap_client.listSMSGAddresses("bid")
-            ),
+            "addrs": addrs,
             "summary": summary,
         },
     )
