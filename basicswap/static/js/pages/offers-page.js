@@ -1623,6 +1623,11 @@ function createOrderbookColumn(offer, coinFrom) {
     `;
 }
 
+function getRateSymbol(coin) {
+    const symbol = getCoinSymbol(coin);
+    return symbol === 'BTCB2' ? 'XBT' : symbol;
+}
+
 function createRateColumn(offer, coinFrom, coinTo) {
     const rate = parseFloat(offer.rate) || 0;
     const inverseRate = rate ? (1 / rate) : 0;
@@ -1635,8 +1640,8 @@ function createRateColumn(offer, coinFrom, coinTo) {
     }
 
     const rateInUSD = toPriceUSD && !isNaN(toPriceUSD) && !isNaN(rate) ? rate * toPriceUSD : null;
-    const fromSymbol = getCoinSymbol(coinFrom);
-    const toSymbol = getCoinSymbol(coinTo);
+    const fromSymbol = getRateSymbol(coinFrom);
+    const toSymbol = getRateSymbol(coinTo);
 
     return `
         <td class="py-3 semibold monospace text-xs text-right items-center rate-table-info">
