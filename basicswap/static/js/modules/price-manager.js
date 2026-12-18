@@ -48,8 +48,8 @@ const PriceManager = (function() {
             return this;
         },
 
-        getPrices: async function(forceRefresh = false) {
-            if (!forceRefresh) {
+        getPrices: async function(forceRefresh = false, { skipCache = false } = {}) {
+            if (!forceRefresh && !skipCache) {
                 const cachedData = CacheManager.get(PRICES_CACHE_KEY);
                 if (cachedData) {
                     return cachedData.value;

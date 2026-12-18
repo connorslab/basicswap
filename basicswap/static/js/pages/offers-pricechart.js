@@ -51,9 +51,9 @@ const api = {
         }
     },
 
-    fetchPriceDataXHR: async (forceRefresh = false) => {
+    fetchPriceDataXHR: async (forceRefresh = false, options) => {
         try {
-            const priceData = await window.PriceManager.getPrices(forceRefresh);
+            const priceData = await window.PriceManager.getPrices(forceRefresh, options);
             const transformedData = {};
 
             const btcPriceUSD = priceData.bitcoin?.usd || 0;
@@ -179,11 +179,12 @@ const ui = {
     }
     ui.updatePriceChangeContainer(coin, isError ? null : priceChange1d);
   };
+  if (!data) return updateUI(true);
   try {
     if (data.error) {
       throw new Error(data.error);
     }
-    if (!data || !data.current_price) {
+    if (!data.current_price) {
       throw new Error(`Invalid data structure for ${coin}`);
     }
     priceUSD = data.current_price;
@@ -1063,13 +1064,39 @@ const app = {
     }
   },
 
-  loadAllCoinData: async function() {
+  xbtRetry: null,
+  xbtRetryDelay: 5000,
+
+  // XBT can arrive after the first batch of prices. Re-read the node's
+  // cache without forcing a new round of external oracle requests.
+  checkXbtPrice: function(data) {
+    if (!document.getElementById('btcb2-container')) return;
+    if (data) {
+      if (app.xbtRetry !== null) CleanupManager.clearTimeout(app.xbtRetry);
+      app.xbtRetry = null;
+      app.xbtRetryDelay = 5000;
+      return;
+    }
+    if (app.xbtRetry !== null) return;
+    ui.displayCoinData('BTCB2', null);
+    app.xbtRetry = CleanupManager.setTimeout(async () => {
+      app.xbtRetry = null;
+      if (document.hidden || !NetworkManager.isOnline() || app.isRefreshing) {
+        app.checkXbtPrice(null);
+        return;
+      }
+      await app.loadAllCoinData({ skipCache: true });
+    }, app.xbtRetryDelay);
+    app.xbtRetryDelay = Math.min(app.xbtRetryDelay * 2, 60000);
+  },
+
+  loadAllCoinData: async function(options) {
     try {
       if (!NetworkManager.isOnline()) {
         throw new Error('Network is offline');
       }
 
-      const allCoinData = await api.fetchPriceDataXHR();
+      const allCoinData = await api.fetchPriceDataXHR(false, options);
       if (allCoinData.error) {
         throw new Error(allCoinData.error);
       }
@@ -1079,6 +1106,7 @@ const app = {
         volumeData = await api.fetchVolumeDataXHR();
       } catch (volumeError) {}
 
+      app.checkXbtPrice(allCoinData.btcb2);
       for (const coin of window.config.coins) {
         const coinData = allCoinData[coin.symbol.toLowerCase()];
 
@@ -1303,6 +1331,7 @@ refreshAllData: async function() {
       volumeData = await api.fetchVolumeDataXHR();
     } catch (volumeError) {}
 
+    app.checkXbtPrice(allCoinData.btcb2);
     const failedCoins = [];
 
     for (const coin of window.config.coins) {
