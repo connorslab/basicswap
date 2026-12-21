@@ -92,9 +92,10 @@ const api = {
                     const history = await Api.fetchHistoricalData(['BTCB2'], 'day');
                     const first = history.BTCB2?.[0];
                     const age = first ? Date.now() - first[0] : 0;
-                    // XBT.live samples about every 15 minutes. A partial day
-                    // (e.g. after a feed outage) cannot describe a 24h change.
-                    if (first?.[1] > 0 && Math.abs(age - 86400000) <= 1800000) {
+                    // XBT.live publishes hourly USD samples. The day endpoint
+                    // drops points before the cutoff, so the first can be 23h old.
+                    const hour = 60 * 60 * 1000;
+                    if (first?.[1] > 0 && age >= 23 * hour && age <= 24 * hour + 60000) {
                         const spot = transformedData.btcb2.current_price;
                         transformedData.btcb2.price_change_percentage_24h = (spot / first[1] - 1) * 100;
                     }
