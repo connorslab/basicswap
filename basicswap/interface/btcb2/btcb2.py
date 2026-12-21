@@ -345,10 +345,10 @@ class BTCB2Interface(BTCInterface):
             self.checkSwapChain()
         return super().signTxWithWallet(tx)
 
-    def signRawTransactionWithWallet(self, tx_hex: str) -> dict:
+    def signRawTransactionWithWallet(self, tx_hex: str, prevtxs: list | None = None) -> dict:
         self.checkSwapChain()
         return self.rpc_wallet(
-            "signrawtransactionwithwallet", [tx_hex, [], "ALL|UNIFIED"]
+            "signrawtransactionwithwallet", [tx_hex, prevtxs or [], "ALL|UNIFIED"]
         )
 
     def signTxWithKey(self, tx, key, prev_amount=None):

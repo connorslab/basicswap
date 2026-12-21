@@ -33,6 +33,7 @@ from .basicswap_util import (
 from .chainparams import (
     INTERNAL_WALLET_COINS,
     require_public_wallet,
+    electrum_coins,
     Coins,
     chainparams,
     Fiat,
@@ -62,6 +63,7 @@ from .multibid import (
     DEFAULT_SLIP_PERCENT,
     MAX_CONFIRM_WAIT_SECONDS,
     MIN_LEG_TIMEOUT_SECONDS,
+    NEW_ADDRESS,
     describePlan,
     placeMultiBid,
     planMultiBid,
@@ -319,7 +321,7 @@ def js_walletbalances(self, url_split, post_string, is_json) -> bytes:
 
                         coins_with_balances.append(variant_entry)
 
-                elif k == Coins.LTC:
+                elif k == Coins.LTC and v["connection_type"] != "electrum":
                     variant_balance = "0.0"
                     variant_pending = "0.0"
 
@@ -422,7 +424,9 @@ def js_wallets(self, url_split, post_string, is_json):
                 if coin_type not in (Coins.LTC,):
                     raise ValueError("Invalid coin for command")
                 ci = swap_client.ci(coin_type)
-                return bytes(json.dumps(ci.format_amount(ci.getMWEBBalance())), "UTF-8")
+                return bytes(
+                    json.dumps(ci.format_amount(ci.getMWEBBalance(min_conf=1))), "UTF-8"
+                )
             elif cmd == "convertmweb":
                 if coin_type not in (Coins.LTC,):
                     raise ValueError("Invalid coin for command")
@@ -536,6 +540,8 @@ def js_offers(self, url_split, post_string, is_json, sent=False) -> bytes:
             filters["active"] = get_data_entry(post_data, "active")
         if have_data_entry(post_data, "include_sent"):
             filters["include_sent"] = toBool(get_data_entry(post_data, "include_sent"))
+        if have_data_entry(post_data, "addr_from"):
+            filters["addr_from"] = get_data_entry(post_data, "addr_from")
 
         if have_data_entry(post_data, "with_extra_info"):
             with_extra_info = toBool(get_data_entry(post_data, "with_extra_info"))
@@ -659,6 +665,9 @@ def parseBidFilters(post_data):
     if have_data_entry(post_data, "offer_id"):
         offer_id = bytes.fromhex(get_data_entry(post_data, "offer_id"))
         ensure(len(offer_id) == 28, "Invalid offer id size")
+
+    if have_data_entry(post_data, "counterparty"):
+        filters["counterparty"] = get_data_entry(post_data, "counterparty")
 
     if have_data_entry(post_data, "sort_by"):
         sort_by = get_data_entry(post_data, "sort_by")
@@ -804,9 +813,6 @@ def parseMultiBidRequest(swap_client, post_data):
             get_data_entry_or(post_data, "slip_percent", DEFAULT_SLIP_PERCENT)
         ),
         "max_bids": max_bids,
-        "allow_known_only": toBool(
-            get_data_entry_or(post_data, "allow_known_only", "false")
-        ),
         "allow_self_bids": toBool(
             get_data_entry_or(post_data, "allow_self_bids", "false")
         ),
@@ -939,8 +945,10 @@ def js_bids(self, url_split, post_string: str, is_json: bool) -> bytes:
             addr_from = None
             if have_data_entry(post_data, "addr_from"):
                 addr_from = get_data_entry(post_data, "addr_from")
-                if addr_from == "-1":
+                if addr_from == NEW_ADDRESS:
                     addr_from = None
+            else:
+                addr_from = swap_client.getBidAddressForMaker(offer.addr_from)
 
             if have_data_entry(post_data, "validmins"):
                 valid_for_seconds = int(get_data_entry(post_data, "validmins")) * 60
@@ -2431,9 +2439,8 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
         except ValueError:
             coin_type = getCoinType(coin_str)
 
-    electrum_supported = ["bitcoin", "bitcoinblake2b", "litecoin"]
     coin_name = chainparams.get(coin_type, {}).get("name", "").lower()
-    if coin_name not in electrum_supported:
+    if coin_type not in electrum_coins:
         return bytes(
             json.dumps(
                 {"error": f"Electrum not supported for {coin_name}", "servers": []}
@@ -2463,37 +2470,23 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
                     srv["online"] = latency is not None
     else:
         try:
-            from .interface.electrumx import ElectrumServer
+            temp_server = swap_client.createElectrumBackend(
+                coin_type, max_servers=1
+            ).getServer()
+            try:
+                temp_server.connect()
+                current_server = temp_server.get_current_server_info()
+                discovered_servers = temp_server.discover_peers()
 
-            if coin_type == Coins.BTCB2:
-                settings = swap_client.getChainClientSettings(coin_type)
-                if (
-                    swap_client.chain != "mainnet"
-                    or swap_client.use_tor_proxy
-                    or settings.get("electrum_clearnet_servers")
-                    or settings.get("electrum_onion_servers")
-                ):
-                    raise ValueError(
-                        "Connect the BTCB2 Electrum wallet to discover peers with these settings"
-                    )
-            temp_server = ElectrumServer(
-                coin_name,
-                log=swap_client.log,
-                cert_pins=swap_client.getElectrumCertPins(),
-            )
-            temp_server.connect()
-            current_server = temp_server.get_current_server_info()
-            discovered_servers = temp_server.discover_peers()
-
-            if do_ping and discovered_servers:
-                for srv in discovered_servers[:10]:
-                    latency = temp_server.ping_server(
-                        srv["host"], srv["port"], srv.get("ssl", True)
-                    )
-                    srv["latency_ms"] = latency
-                    srv["online"] = latency is not None
-
-            temp_server.disconnect()
+                if do_ping and discovered_servers:
+                    for srv in discovered_servers[:10]:
+                        latency = temp_server.ping_server(
+                            srv["host"], srv["port"], srv.get("ssl", True)
+                        )
+                        srv["latency_ms"] = latency
+                        srv["online"] = latency is not None
+            finally:
+                temp_server.shutdown()
         except Exception as e:
             return bytes(
                 json.dumps(

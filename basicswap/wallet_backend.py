@@ -181,14 +181,9 @@ class ElectrumBackend(WalletBackend):
         self._log = log
         self._statuses: dict[str, str | None] = {}
 
-        coin_params = chainparams.get(coin_type, chainparams.get(Coins.BTC))
-        self._network_params = coin_params.get(chain, coin_params.get("mainnet", {}))
-
-        coin_name_map = {
-            Coins.BTC: "bitcoin",
-            Coins.LTC: "litecoin",
-        }
-        coin_name = coin_name_map.get(coin_type, "bitcoin")
+        coin_params = chainparams[coin_type]
+        self._network_params = coin_params[chain]
+        coin_name = coin_params["name"]
 
         if coin_type == Coins.BTCB2:
             from .interface.btcb2.electrum import BTCB2ElectrumTip, electrum_network
@@ -221,7 +216,8 @@ class ElectrumBackend(WalletBackend):
 
         self._cached_height = 0
         self._cached_height_time = 0
-        self._height_cache_ttl = 5
+        self._height_poll_time = 0
+        self._height_poll_interval = 60
 
         self._cached_fee = {}
         self._cached_fee_time = {}
@@ -424,47 +420,17 @@ class ElectrumBackend(WalletBackend):
     def getUnspentOutputs(
         self, addresses: list[str], min_confirmations: int = 0
     ) -> list[dict]:
-        result = []
-        if not addresses:
-            return result
-
-        try:
-            current_height = self.getBlockHeight()
-
-            for addr in addresses:
-                if self._isUnsupportedAddress(addr):
-                    continue
-                try:
-                    scripthash = self._addressToScripthash(addr)
-                    utxos = self._call(
-                        "blockchain.scripthash.listunspent", [scripthash]
-                    )
-                    if utxos:
-                        for utxo in utxos:
-                            height = utxo.get("height", 0)
-                            if height <= 0:
-                                confirmations = 0
-                            else:
-                                confirmations = current_height - height + 1
-
-                            if confirmations >= min_confirmations:
-                                result.append(
-                                    {
-                                        "txid": utxo.get("tx_hash"),
-                                        "vout": utxo.get("tx_pos"),
-                                        "value": utxo.get("value", 0),
-                                        "address": addr,
-                                        "confirmations": confirmations,
-                                    }
-                                )
-                except Exception as e:
-                    self._log.debug(
-                        f"ElectrumBackend.getUnspentOutputs error for {addr[:10]}...: {e}"
-                    )
-        except Exception as e:
-            self._log.warning(f"ElectrumBackend.getUnspentOutputs error: {e}")
-
-        return result
+        addr_to_sh = {
+            addr: self._addressToScripthash(addr)
+            for addr in addresses
+            if not self._isUnsupportedAddress(addr)
+        }
+        by_sh = self.getBatchUnspent(list(addr_to_sh.values()), min_confirmations)
+        return [
+            {**utxo, "address": addr}
+            for addr, sh in addr_to_sh.items()
+            for utxo in by_sh[sh]
+        ]
 
     def broadcastTransaction(self, tx_hex: str) -> str:
         import time
@@ -505,9 +471,25 @@ class ElectrumBackend(WalletBackend):
                 raise
         return None
 
+    def findTransaction(self, txid: str, verbose: bool = True) -> dict | str | None:
+        # None only when the server has no such transaction
+        try:
+            tx_info = self._call("blockchain.transaction.get", [txid, verbose])
+        except Exception as e:
+            error_msg = str(e).lower()
+            if (
+                "no such mempool or blockchain transaction" in error_msg
+                or "missing transaction" in error_msg
+            ):
+                return None
+            raise
+        if tx_info and not self._txMatches(txid, tx_info):
+            raise ValueError(f"Electrum server sent another tx for {txid[:16]}...")
+        return tx_info
+
     def getTransaction(self, txid: str) -> dict | None:
         try:
-            tx_info = self._call("blockchain.transaction.get", [txid, True])
+            tx_info = self.findTransaction(txid)
         except Exception:
             tx_info = None
         return self._transactionDetails(txid, tx_info)
@@ -522,13 +504,10 @@ class ElectrumBackend(WalletBackend):
 
     def getTransactionRaw(self, txid: str) -> str | None:
         try:
-            tx_hex = self._call("blockchain.transaction.get", [txid, False])
+            return self.findTransaction(txid, verbose=False)
         except Exception as e:
             self._log.warning(f"getTransactionRaw failed for {txid[:16]}...: {e}")
             return None
-        if tx_hex and not self._txMatches(txid, tx_hex):
-            return None
-        return tx_hex
 
     def _cacheConfirmedTx(self, txid: str, tx_info: dict) -> None:
         if not tx_info or not tx_info.get("blockhash"):
@@ -608,37 +587,34 @@ class ElectrumBackend(WalletBackend):
         return result
 
     def getBlockHeight(self) -> int:
-        import time
-
         if self.header_tip is not None:
             return self.header_tip.read()[1]
 
-        if hasattr(self._server, "get_subscribed_height"):
-            subscribed_height = self._server.get_subscribed_height()
-            if subscribed_height > 0:
-                if subscribed_height > self._cached_height:
-                    self._cached_height = subscribed_height
-                    self._cached_height_time = time.time()
-                return subscribed_height
-
         now = time.time()
+        pushed = self._server.get_subscribed_height()
         if (
-            self._cached_height > 0
-            and (now - self._cached_height_time) < self._height_cache_ttl
+            pushed > 0
+            and now - self._server._subscribed_height_time < self._height_poll_interval
         ):
-            return self._cached_height
+            return pushed
+        known = max(pushed, self._cached_height)
+        if known > 0 and now - self._height_poll_time < self._height_poll_interval:
+            return known
+        self._height_poll_time = now
+        from basicswap.interface.electrumx import _valid_height
 
         try:
             header = self._call("blockchain.headers.subscribe", [])
-            if header:
-                height = header.get("height", 0)
-                if height > 0:
-                    self._cached_height = height
-                    self._cached_height_time = now
-                return height
-            return self._cached_height if self._cached_height > 0 else 0
+            height = header.get("height") if isinstance(header, dict) else None
         except Exception:
-            return self._cached_height if self._cached_height > 0 else 0
+            height = 0
+        if not _valid_height(height):
+            self._server.failover("headers.subscribe returned an invalid height")
+            height = 0
+        if height > 0:
+            self._cached_height = height
+            self._cached_height_time = now
+        return max(pushed, self._cached_height)
 
     def estimateFee(self, blocks: int = 6) -> float:
         now = time.time()
@@ -769,7 +745,12 @@ class ElectrumBackend(WalletBackend):
             [scripthash_from_script(script)], "blockchain.scripthash.get_history"
         )[0]
         return [
-            {"txid": h.get("tx_hash"), "height": h.get("height", 0)} for h in history
+            {
+                "txid": h.get("tx_hash"),
+                "height": h.get("height", 0),
+                "fee": h.get("fee"),
+            }
+            for h in history
         ]
 
     def getAddressHistoryBackground(self, address: str) -> list[dict]:
@@ -872,28 +853,14 @@ class ElectrumBackend(WalletBackend):
         return {address_for[sh]: status for sh, status in statuses.items()}
 
     def getSyncStatus(self) -> dict:
-        import time
-
         if self.header_tip is not None:
             return self.header_tip.sync_status(self._server.primary_key())
 
-        height = 0
-        height_time = 0
-        if hasattr(self._server, "get_subscribed_height"):
-            height = self._server.get_subscribed_height()
-            height_time = getattr(self._server, "_subscribed_height_time", 0)
-
-        if self._cached_height > 0:
-            if self._cached_height > height:
-                height = self._cached_height
-            if self._cached_height_time > height_time:
-                height_time = self._cached_height_time
-
-        now = time.time()
-        stale_threshold = 300
-        last_activity = getattr(self._server, "_last_activity", 0)
-        most_recent = max(height_time, last_activity)
-        is_synced = height > 0 and (now - most_recent) < stale_threshold
+        height = max(self._server.get_subscribed_height(), self._cached_height)
+        height_time = max(
+            self._server._subscribed_height_time, self._cached_height_time
+        )
+        is_synced = height > 0 and (time.time() - height_time) < 300
         return {
             "height": height,
             "synced": is_synced,

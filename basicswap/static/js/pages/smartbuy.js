@@ -32,7 +32,8 @@
     'Completed'
   ]);
 
-  const REFRESH_EVENTS = new Set(['new_offer', 'offer_created', 'offer_revoked', 'offer_expired']);
+  const OFFER_ADDED_EVENTS = new Set(['new_offer', 'offer_created']);
+  const OFFER_REMOVED_EVENTS = new Set(['offer_revoked', 'offer_expired']);
   const BID_EVENTS = new Set(['bid_changed', 'swap_completed']);
   const REFRESH_DEBOUNCE = 1500;
 
@@ -47,6 +48,9 @@
   let pollTimer = null;
   let refreshTimer = null;
   let historyTimer = null;
+  let searchTimer = null;
+  let searches = 0;
+  let planSeq = 0;
   let showExcluded = false;
   const picks = new Set();
 
@@ -106,62 +110,6 @@
       Show
     </span>`;
 
-  const historyLegRow = (bid, planId, isLast) => {
-    const edge = isLast ? ' border-b-2 border-blue-500' : '';
-    return `
-    <tr class="sb-legs sb-legs-${planId} text-gray-500 dark:text-gray-100 hover:bg-coolGray-200 dark:hover:bg-gray-600" data-plan-id="${planId}">
-      <td class="py-3 pl-8 pr-3 border-l-4 border-blue-500${edge}">
-        <div class="flex items-center min-w-max">
-          <svg class="w-5 h-5 mr-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-            <g stroke-linecap="round" stroke-width="2" fill="none" stroke="${PlanRows.getTimeStrokeColor(bid.expire_at)}" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="11"></circle>
-              <polyline points="12,6 12,12 18,12"></polyline>
-            </g>
-          </svg>
-          <div class="text-xs">${PlanRows.formatTime(bid.created_at)}</div>
-        </div>
-      </td>
-      <td class="p-3 hidden lg:table-cell${edge}">
-        <div class="font-mono text-xs opacity-75">
-          <a href="/offer/${bid.offer_id}">Offer: ${bid.offer_id.slice(8, 20)}...</a>
-        </div>
-      </td>
-      <td class="p-3${edge}">
-        <div class="flex items-center min-w-max">
-          <img class="w-8 h-8 mr-2" src="${PlanRows.coinImage(bid.coin_to)}" alt="${bid.coin_to}"
-               onerror="this.src='/static/images/coins/default.png'">
-          <div>
-            <div class="text-sm font-medium monospace">${bid.amount_to}</div>
-            <div class="text-xs opacity-75 monospace">${bid.coin_to}</div>
-          </div>
-        </div>
-      </td>
-      <td class="p-3${edge}">
-        <div class="flex items-center min-w-max">
-          <img class="w-8 h-8 mr-2" src="${PlanRows.coinImage(bid.coin_from)}" alt="${bid.coin_from}"
-               onerror="this.src='/static/images/coins/default.png'">
-          <div>
-            <div class="text-sm font-medium monospace">${bid.amount_from}</div>
-            <div class="text-xs opacity-75 monospace">${bid.coin_from}</div>
-          </div>
-        </div>
-      </td>
-      <td class="py-3 px-6${edge}">
-        <div class="relative flex justify-center">
-          <span class="w-full lg:w-7/8 xl:w-2/3 px-2.5 py-1 inline-flex items-center justify-center text-center rounded-full text-xs font-medium bold ${PlanRows.getStatusClass(bid.bid_state)}">${bid.bid_state}</span>
-        </div>
-      </td>
-      <td class="py-3 pr-4${edge}">
-        <div class="flex justify-center">
-          <a href="/bid/${bid.bid_id}"
-            class="inline-block w-20 py-1 px-2 font-medium text-center text-sm rounded-md bg-blue-500 text-white border border-blue-500 hover:bg-blue-600 transition duration-200">
-            View Bid
-          </a>
-        </div>
-      </td>
-    </tr>`;
-  };
-
   const togglePlanLegs = (row) => {
     const toggle = row.querySelector('.sb-plan-toggle');
     const planId = row.dataset.planId;
@@ -173,7 +121,11 @@
     }
     const plan = historyPlans.get(planId);
     if (!plan) return;
-    row.insertAdjacentHTML('afterend', plan.bids.map((b, i) => historyLegRow(b, planId, i === plan.bids.length - 1)).join(''));
+    row.insertAdjacentHTML('afterend', plan.bids.map((b, i) => PlanRows.createBidRow(b, {
+      legOf: planId,
+      isLast: i === plan.bids.length - 1,
+      rowClass: `sb-legs sb-legs-${planId}`
+    })).join(''));
     if (toggle) toggle.textContent = 'Hide';
   };
 
@@ -486,6 +438,44 @@
     setPlaceEnabled(plan.num_bids > 0);
   };
 
+  const startSearch = (title) => {
+    searches += 1;
+    el('previewBtn').disabled = true;
+    el('previewSpinner').classList.remove('hidden');
+    el('previewBtnText').textContent = 'Searching offers...';
+    setPlaceEnabled(false);
+    if (!el('planBody').classList.contains('hidden')) {
+      el('planBody').classList.add('opacity-50');
+      el('planUpdating').classList.remove('hidden');
+      return;
+    }
+    el('planEmpty').classList.add('hidden');
+    el('planError').classList.add('hidden');
+    el('planSearchingTitle').textContent = title;
+    const started = Date.now();
+    const tick = () => {
+      el('planSearchingTime').textContent = `${Math.floor((Date.now() - started) / 1000)} s`;
+    };
+    tick();
+    clearInterval(searchTimer);
+    searchTimer = setInterval(tick, 1000);
+    el('planSearching').classList.remove('hidden');
+  };
+
+  const endSearch = () => {
+    searches -= 1;
+    if (searches > 0) {
+      return;
+    }
+    clearInterval(searchTimer);
+    el('planSearching').classList.add('hidden');
+    el('planBody').classList.remove('opacity-50');
+    el('planUpdating').classList.add('hidden');
+    el('previewSpinner').classList.add('hidden');
+    el('previewBtnText').textContent = 'Find the cheapest fill';
+    el('previewBtn').disabled = false;
+  };
+
   const preview = async () => {
     const spending = activeSide === 'pay';
     const amount = el(spending ? 'pay_amount' : 'receive_amount').value.trim();
@@ -512,9 +502,16 @@
       body.manual_offers = [...picks];
     }
 
-    el('previewBtn').disabled = true;
+    const coinName = selected(el(spending ? 'coin_to' : 'coin_from')).text;
+    startSearch(spending && spendMax
+      ? `Finding the cheapest way to spend your ${coinName} balance`
+      : `Finding the cheapest way to ${spending ? 'spend' : 'receive'} ${amount} ${coinName}`);
+    const seq = ++planSeq;
     try {
       const plan = await postJson('/json/bids/plan', body);
+      if (seq !== planSeq) {
+        return;
+      }
       currentPlan = plan;
       bidByOffer = {};
 
@@ -539,9 +536,11 @@
         box.classList.remove('hidden');
       }
     } catch (error) {
-      showError(error.message);
+      if (seq === planSeq) {
+        showError(error.message);
+      }
     } finally {
-      el('previewBtn').disabled = false;
+      endSearch();
     }
   };
 
@@ -569,6 +568,16 @@
     historyTimer = setTimeout(loadHistory, REFRESH_DEBOUNCE);
   };
 
+  const changesPlan = (data) => {
+    if (OFFER_ADDED_EVENTS.has(data.event)) {
+      return String(data.coin_from) === el('coin_from').value && String(data.coin_to) === el('coin_to').value;
+    }
+    if (OFFER_REMOVED_EVENTS.has(data.event) && currentPlan) {
+      return [...currentPlan.legs, ...currentPlan.excluded].some((offer) => offer.offer_id === data.offer_id);
+    }
+    return false;
+  };
+
   const setupLiveOffers = () => {
     const wsm = window.WebSocketManager;
     if (!wsm) {
@@ -578,7 +587,7 @@
       if (!data) {
         return;
       }
-      if (REFRESH_EVENTS.has(data.event)) {
+      if (changesPlan(data)) {
         scheduleRefresh();
       }
       if (BID_EVENTS.has(data.event)) {
@@ -709,6 +718,19 @@
     }
   };
 
+  const clearPlan = () => {
+    planSeq += 1;
+    currentPlan = null;
+    bidByOffer = {};
+    picks.clear();
+    showExcluded = false;
+    clearTimeout(refreshTimer);
+    ['planBody', 'planError', 'planSearching', 'planExhaustive'].forEach((id) => el(id).classList.add('hidden'));
+    el('planEmpty').classList.remove('hidden');
+    renderExcludedToggle();
+    setPlaceEnabled(false);
+  };
+
   const flip = () => {
     const payCoin = el('coin_to');
     const receiveCoin = el('coin_from');
@@ -721,6 +743,7 @@
     spendMax = false;
     el('pay_amount').value = '';
     el('receive_amount').value = '';
+    clearPlan();
     syncCoins();
     saveSettings();
   };
@@ -765,6 +788,7 @@
       el(id).addEventListener('change', () => {
         retryPlanId = null;
         spendMax = false;
+        clearPlan();
       });
     });
 
@@ -799,7 +823,7 @@
         el('pay_amount').value = !spendMax && amount > 0 ? amount : '';
         el('receive_amount').value = '';
         activeSide = 'pay';
-        if (spendMax) {
+        if (spendMax || amount > 0) {
           picks.clear();
           preview();
         }

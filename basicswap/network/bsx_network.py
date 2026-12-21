@@ -28,6 +28,7 @@ from basicswap.db import (
     Concepts,
     DirectMessageRoute,
     NetworkPortal,
+    Offer,
     SmsgAddress,
     SmsgSendQueue,
 )
@@ -67,6 +68,9 @@ from basicswap.util.smsg import (
     smsgSetPOW,
     smsgTargetFromCompact,
 )
+
+# Above this multiple of the floor's work, messages go on networks without SMSG proof of work
+SMSG_SWITCH_WORK: int = 16
 
 # particld's smsgsend refusals that a later send can get past, once the difficulty changes
 SMSG_SEND_TEMPORARY_ERRORS = (
@@ -490,6 +494,50 @@ class BSXNetwork:
             },
         )
 
+    def getSentOnNetworks(self, linked_type, linked_id: bytes, cursor) -> list:
+        query = """SELECT DISTINCT network_id FROM message_network_links
+                   WHERE linked_type = :linked_type AND linked_id = :linked_id AND link_type = :link_type
+                   ORDER BY network_id"""
+        rows = cursor.execute(
+            query,
+            {
+                "linked_type": linked_type,
+                "linked_id": linked_id,
+                "link_type": MessageNetworkLinkTypes.SENT_ON,
+            },
+        )
+        return [row[0] for row in rows]
+
+    def recordSentOn(self, linked_type, linked_id: bytes, network_ids, cursor) -> None:
+        use_cursor = self.openDB(cursor)
+        try:
+            known = self.getSentOnNetworks(linked_type, linked_id, use_cursor)
+            for network_id in sorted(set(network_ids) - set(known)):
+                self.addMessageNetworkLink(
+                    linked_type,
+                    linked_id,
+                    MessageNetworkLinkTypes.SENT_ON,
+                    network_id,
+                    use_cursor,
+                )
+        finally:
+            if cursor is None:
+                self.closeDB(use_cursor)
+
+    def addReceivedOnLink(self, linked_type, linked_id: bytes, msg, cursor) -> None:
+        self.addMessageNetworkLink(
+            linked_type,
+            linked_id,
+            MessageNetworkLinkTypes.RECEIVED_ON,
+            networkTypeToID(msg.get("msg_net", "smsg")),
+            cursor,
+        )
+
+    def replyMessageNets(self, msg, remote_message_nets: str) -> str:
+        return self.selectMessageNetString(
+            [networkTypeToID(msg.get("msg_net", "smsg"))], remote_message_nets
+        )
+
     def getActiveNetwork(self, network_id: int):
         for network in self.active_networks:
             if networkTypeToID(network["type"]) == network_id:
@@ -570,6 +618,26 @@ class BSXNetwork:
     def selectMessageNetStringForConcept(
         self, linked_type: int, linked_id: bytes, remote_message_nets: str, cursor
     ) -> str:
+        local_network_ids = {
+            networkTypeToID(network["type"]) for network in self.active_networks
+        }
+        remote_active_network_ids, _ = self.expandMessageNets(remote_message_nets)
+        # TODO: revisit the preference between nostr and simplex
+        shared_network_ids = [
+            network_id
+            for network_id in (MessageNetworks.NOSTR, MessageNetworks.SIMPLEX)
+            if network_id in local_network_ids
+            and network_id in remote_active_network_ids
+        ]
+        if (
+            MessageNetworks.SMSG in local_network_ids
+            and len(shared_network_ids) > 0
+            and self.smsgWorkAboveSwitch(self.callrpc("smsggetdifficulty", [-1, True]))
+        ):
+            network_type: str = networkIDToType(shared_network_ids[0])
+            self.log.info(f"SMSG work above {SMSG_SWITCH_WORK}x, using {network_type}.")
+            return network_type
+
         received_on_network_ids = set()
         query = """SELECT network_id FROM message_network_links
                    WHERE linked_type = :linked_type AND linked_id = :linked_id AND link_type = :link_type"""
@@ -605,6 +673,7 @@ class BSXNetwork:
                 network_id: int = networkTypeToID(network_string)
             except Exception as e:  # noqa: F841
                 self.log.debug(f"Unknown message_net {network_string}")
+                continue
             if network_id in active_networks or network_id in bridged_networks:
                 raise ValueError("Malformed networks data.")
             add_to_list.append(network_id)
@@ -660,6 +729,8 @@ class BSXNetwork:
         sign_privkey: bytes = None,  # Nostr only, overrides the node key
         nostr_only: bool = False,
         header_signed: bool = False,  # Both peers read smsg 2.3
+        expire_at: int = None,  # Nostr only, when the message is useless before its TTL ends
+        always_smsg: bool = False,  # Still queued for SMSG when other networks are used
     ) -> bytes:
         message_id: bytes = None
         active_networks_list, bridged_networks_list = self.expandMessageNets(
@@ -749,7 +820,50 @@ class BSXNetwork:
         else:
             self.log.debug("TODO, get difficulty from a portal")
 
-        if self.sendsOnActiveNetwork(networks_list, MessageNetworks.SMSG):
+        active_other_ids = []
+        other_network_ids = []
+        for network in self.active_networks:
+            network_types = [network["type"]] + [
+                bridged_network["type"]
+                for bridged_network in network.get("bridged", [])
+            ]
+            for i, network_type in enumerate(network_types):
+                network_id: int = networkTypeToID(network_type)
+                if network_id == MessageNetworks.SMSG or (
+                    len(networks_list) > 0 and network_id not in networks_list
+                ):
+                    continue
+                if i == 0:
+                    active_other_ids.append(network_id)
+                if network_id not in other_network_ids:
+                    other_network_ids.append(network_id)
+        if (
+            self.sendsOnActiveNetwork(networks_list, MessageNetworks.SMSG)
+            and len(active_other_ids) > 0
+            and self.smsgWorkAboveSwitch(smsg_difficulty)
+        ):
+            self.log.info(f"SMSG work above {SMSG_SWITCH_WORK}x, skipping SMSG.")
+            if always_smsg:
+                try:
+                    self.queueSmsg(
+                        addr_from,
+                        addr_to,
+                        payload_hex,
+                        msg_valid,
+                        cursor,
+                        linked_type,
+                        linked_id,
+                        timestamp,
+                        deterministic,
+                        networkIDToType(MessageNetworks.SMSG),
+                        smsg_version,
+                        smsg_difficulty,
+                    )
+                except TemporaryError as e:
+                    self.log.warning(f"Not sent on SMSG: {e}")
+            networks_list = other_network_ids
+            smsg_difficulty = self.routeSmsgDifficulty()
+        elif self.sendsOnActiveNetwork(networks_list, MessageNetworks.SMSG):
             return self.queueSmsg(
                 addr_from,
                 addr_to,
@@ -782,6 +896,7 @@ class BSXNetwork:
             smsg_difficulty,
             linked_type,
             linked_id,
+            expire_at=expire_at,
         )
 
     def sendsOnActiveNetwork(self, networks_list: list, network_type: int) -> bool:
@@ -810,6 +925,7 @@ class BSXNetwork:
         linked_id: bytes = None,
         smsg_msg: bytes = None,
         networks_sent_to: set = None,
+        expire_at: int = None,
     ) -> bytes:
         # First network in list will set message_id
         message_id: bytes = None if smsg_msg is None else smsgGetID(smsg_msg)
@@ -857,6 +973,7 @@ class BSXNetwork:
                         self,
                         network,
                         smsg_msg,
+                        expire_at=expire_at,
                         process_on_ack=payload_hex[:2] == f"{MessageTypes.OFFER_REVOKE:02x}",
                     )
                 else:
@@ -874,6 +991,7 @@ class BSXNetwork:
                         difficulty_target=smsg_difficulty,
                         sign_privkey=sign_privkey,
                         smsg_version=smsg_version,
+                        expire_at=expire_at,
                     )
             else:
                 raise ValueError("Unknown network: {}".format(network["type"]))
@@ -958,6 +1076,20 @@ class BSXNetwork:
                     self.usePortal(use_portal, smsg_msg, addr_from, forward_to, cursor)
                     networks_sent_to.add(network_type_to)
 
+        # An offer's id is its own message's id, so only the offer itself is sent without one.
+        # SMSG is only queued for a portal here, and recorded once the portal has it.
+        if (
+            linked_type == Concepts.OFFER
+            and linked_id is None
+            and message_id is not None
+        ):
+            self.recordSentOn(
+                Concepts.OFFER,
+                message_id,
+                networks_sent_to - {MessageNetworks.SMSG},
+                cursor,
+            )
+
         return message_id
 
     def sendSmsg(
@@ -1011,6 +1143,13 @@ class BSXNetwork:
     def smsgWorkAboveLimit(self, difficulty_target: int) -> bool:
         return smsgSendWorkAboveLimit(
             self._smsg_max_send_work,
+            difficulty_target,
+            chainparams[Coins.PART][self.chain]["smsg_min_difficulty"],
+        )
+
+    def smsgWorkAboveSwitch(self, difficulty_target: int) -> bool:
+        return smsgSendWorkAboveLimit(
+            SMSG_SWITCH_WORK,
             difficulty_target,
             chainparams[Coins.PART][self.chain]["smsg_min_difficulty"],
         )
@@ -1133,7 +1272,6 @@ class BSXNetwork:
 
     def threadSmsgSendQueue(self) -> None:
         while not self.delay_event.is_set():
-            self._smsg_send_event.clear()
             try:
                 self.processSmsgSendQueue()
             except Exception as e:
@@ -1143,6 +1281,7 @@ class BSXNetwork:
             self._smsg_send_event.wait(self.check_smsg_send_queue_seconds)
 
     def processSmsgSendQueue(self) -> None:
+        self._smsg_send_event.clear()
         cursor = self.openDB()
         try:
             rows = list(
@@ -1150,6 +1289,8 @@ class BSXNetwork:
             )
         finally:
             self.closeDB(cursor, commit=False)
+        # Swap messages go before offers, keeping the queued order within each
+        rows.sort(key=lambda row: row.linked_type == Concepts.OFFER)
         # A failed message holds back the later ones linked to the same offer or bid
         held = set()
         for row in rows:
@@ -1159,6 +1300,9 @@ class BSXNetwork:
                 continue
             if not self.sendQueuedSmsg(row):
                 held.add((row.linked_type, row.linked_id))
+            # A message queued meanwhile restarts the pass, so it can go ahead of the offers left
+            if self._smsg_send_event.is_set():
+                return
 
     def getSmsgDifficultyAt(self, smsg_timestamp: int) -> int:
         # As particld's own send queue: the difficulty at the message's time, the tip's for a later time
@@ -1195,8 +1339,14 @@ class BSXNetwork:
         active_networks_list, bridged_networks_list = self.expandMessageNets(
             row.message_nets
         )
+        networks_sent_to = {MessageNetworks.SMSG}
         cursor = self.openDB()
         try:
+            offer = (
+                self.queryOne(Offer, cursor, {"offer_id": row.linked_id})
+                if row.linked_type == Concepts.OFFER
+                else None
+            )
             try:
                 self.sendToNetworks(
                     row.addr_from,
@@ -1211,12 +1361,16 @@ class BSXNetwork:
                     None,
                     None,
                     smsg_msg=smsg,
-                    networks_sent_to={MessageNetworks.SMSG},
+                    networks_sent_to=networks_sent_to,
+                    expire_at=None if offer is None else offer.expire_at,
                 )
             except Exception as e:
                 self.logQueuedSmsgEvent(
                     row, message_id, f"sent on SMSG, not forwarded: {e}", cursor
                 )
+            # An offer's id is its own message's id, a revoke of it has another
+            if row.linked_type == Concepts.OFFER and row.linked_id == message_id:
+                self.recordSentOn(Concepts.OFFER, message_id, networks_sent_to, cursor)
             cursor.execute(
                 "DELETE FROM smsg_send_queue WHERE record_id = :record_id",
                 {"record_id": row.record_id},
@@ -1245,6 +1399,10 @@ class BSXNetwork:
         cursor = self.openDB()
         try:
             self.usePortal(portal, smsg, row.addr_from, None, cursor)
+            if row.linked_type == Concepts.OFFER and row.linked_id == message_id:
+                self.recordSentOn(
+                    Concepts.OFFER, message_id, {MessageNetworks.SMSG}, cursor
+                )
             cursor.execute(
                 "DELETE FROM smsg_send_queue WHERE record_id = :record_id",
                 {"record_id": row.record_id},

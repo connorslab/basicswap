@@ -1116,7 +1116,7 @@ const app = {
           const volumeKey = coin.symbol.toLowerCase();
           if (volumeData[volumeKey]) {
             coinData.total_volume = volumeData[volumeKey].total_volume;
-            if (coinData.price_change_percentage_24h == null && volumeData[volumeKey].price_change_percentage_24h) {
+            if (coinData.price_change_percentage_24h == null && volumeData[volumeKey].price_change_percentage_24h != null) {
               coinData.price_change_percentage_24h = volumeData[volumeKey].price_change_percentage_24h;
             }
           }
@@ -1348,7 +1348,7 @@ refreshAllData: async function() {
         const volumeKey = coin.symbol.toLowerCase();
         if (volumeData[volumeKey]) {
           coinData.total_volume = volumeData[volumeKey].total_volume;
-          if (coinData.price_change_percentage_24h == null && volumeData[volumeKey].price_change_percentage_24h) {
+          if (coinData.price_change_percentage_24h == null && volumeData[volumeKey].price_change_percentage_24h != null) {
             coinData.price_change_percentage_24h = volumeData[volumeKey].price_change_percentage_24h;
           }
         } else {
@@ -1358,7 +1358,7 @@ refreshAllData: async function() {
             if (cachedData && cachedData.value && cachedData.value.total_volume) {
               coinData.total_volume = cachedData.value.total_volume;
             }
-            if (cachedData && cachedData.value && cachedData.value.price_change_percentage_24h &&
+            if (cachedData && cachedData.value && cachedData.value.price_change_percentage_24h != null &&
                 coinData.price_change_percentage_24h == null) {
               coinData.price_change_percentage_24h = cachedData.value.price_change_percentage_24h;
             }

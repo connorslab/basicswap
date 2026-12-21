@@ -5,6 +5,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
+import math
 import traceback
 import time
 
@@ -228,6 +229,17 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
         get_data_entry_or(form_data, "automation_strat_id", -1)
     )
     parsed_data["automation_strat_id"] = page_data["automation_strat_id"]
+    if have_data_entry(form_data, "rate_check_drift"):
+        rate_check_drift = float(get_data_entry(form_data, "rate_check_drift"))
+        rate_check_tweak = float(get_data_entry_or(form_data, "rate_check_tweak", 0))
+        if not math.isfinite(rate_check_drift) or rate_check_drift <= 0:
+            errors.append("Rate check drift must be a number greater than zero")
+        if not math.isfinite(rate_check_tweak):
+            errors.append("Rate check tweak must be a number")
+        parsed_data["rate_check"] = {
+            "tweak": rate_check_tweak,
+            "drift": rate_check_drift,
+        }
     swap_type = -1
 
     if have_data_entry(form_data, "subfee"):
@@ -451,6 +463,8 @@ def postNewOfferFromParsed(swap_client, parsed_data):
 
     if parsed_data.get("automation_strat_id", None) is not None:
         extra_options["automation_id"] = parsed_data["automation_strat_id"]
+    if parsed_data.get("rate_check", None) is not None:
+        extra_options["rate_check"] = parsed_data["rate_check"]
 
     if parsed_data.get("offer_mode", None) is not None:
         extra_options["offer_mode"] = int(parsed_data["offer_mode"])
@@ -779,6 +793,18 @@ def page_newoffer(self, url_split, post_string, get_string=""):
             wizard_step = "terms"
         else:
             wizard_step = "trade"
+
+    if (
+        len(err_messages) == 0
+        and "coin_from" in parsed_data
+        and "coin_to" in parsed_data
+        and "swap_type" in parsed_data
+        and swap_type_from_string(parsed_data["swap_type"]) == SwapTypes.XMR_SWAP
+    ):
+        min_lock: int = swap_client.getAdaptorSigMinLock(
+            parsed_data["coin_from"], parsed_data["coin_to"]
+        )
+        page_data["min_lockhrs"] = max(page_data["min_lockhrs"], -(-min_lock // 3600))
 
     if wizard_step == "review":
         try:

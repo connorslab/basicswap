@@ -322,7 +322,9 @@ def start_processes(self):
         num_blocks: int = 500  # Mine enough to activate segwit
         if self.callbtcrpc(0, "getblockcount") < num_blocks:
             logging.info(f"Mining {num_blocks} Bitcoin blocks to {self.btc_addr}")
-            self.callbtcrpc(0, "generatetoaddress", [num_blocks, self.btc_addr])
+            self.callbtcrpc(
+                0, "generatetoaddress", [num_blocks, self.btc_addr], timeout=20
+            )
         logging.info("BTC blocks: {}".format(self.callbtcrpc(0, "getblockcount")))
 
     if "litecoin" in self.test_coins_list:

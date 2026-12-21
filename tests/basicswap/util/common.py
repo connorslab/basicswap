@@ -6,6 +6,7 @@
 # file LICENSE.txt or http://www.opensource.org/licenses/mit-license.php.
 
 import json
+import time
 import logging
 import os
 import shlex
@@ -23,7 +24,6 @@ from basicswap.util import toBool
 from basicswap.util import toBool as make_boolean  # noqa: F401
 from basicswap.contrib.rpcauth import generate_salt, password_to_hmac
 from basicswap.interface.pivx.core import downloadPIVXParams
-from basicswap.chainparams import chainparams, xmr_based_coins
 
 TEST_HTTP_HOST = os.getenv(
     "TEST_HTTP_HOST", "127.0.0.1"
@@ -218,6 +218,8 @@ def prepareDataDir(
         fp.write("fallbackfee=0.01\n")
         fp.write("acceptnonstdtxn=0\n")
         fp.write("txindex=1\n")
+        # Many rig clients call one node's RPC at once, past the default work queue
+        fp.write("rpcworkqueue=1100\n")
         fp.write("wallet=bsx_wallet\n")
 
         fp.write("findpeers=0\n")
@@ -250,6 +252,14 @@ def prepareDataDir(
     return node_dir
 
 
+def getTickerFromCoinId(coin_id: Coins) -> str:
+    if coin_id in chainparams:
+        return chainparams[coin_id]["ticker"]
+    if isinstance(coin_id, Coins):
+        return coin_id.name
+    raise ValueError(f"TODO: getTickerFromCoinId {coin_id}")
+
+
 def prepare_balance(
     use_delay_event,
     coin,
@@ -270,7 +280,7 @@ def prepare_balance(
         address_type: str = "stealth_address"
         type_to: str = "anon"
     else:
-        coin_ticker: str = chainparams.get(coin, {}).get("ticker", coin.name)
+        coin_ticker: str = getTickerFromCoinId(coin)
         balance_type: str = "balance"
         address_type: str = "deposit_address"
     js_w = read_json_api(port_target_node, "wallets")
@@ -296,19 +306,15 @@ def prepare_balance(
     wait_for_amount: float = amount
     if not test_balance:
         wait_for_amount += current_balance
-    delay_iterations = 30
-    delay_time = 3
 
     if wait_until_spendable is False:
         return
 
-    wait_for_balance(
+    wait_for_confirmed_balance(
         use_delay_event,
         f"http://127.0.0.1:{port_target_node}/json/wallets/{coin_ticker.lower()}",
         balance_type,
         wait_for_amount,
-        iterations=delay_iterations,
-        delay_time=delay_time,
     )
 
 
@@ -647,6 +653,42 @@ def wait_for_balance(
         i += 1
         if i > iterations:
             raise ValueError(f"Expect {balance_key} {expect_amount}")
+
+
+def wait_for_confirmed_balance(
+    delay_event,
+    url,
+    balance_key,
+    expect_amount,
+    min_wait=90,
+    min_blocks=10,
+    stall_seconds=120,
+    delay_time=3,
+) -> None:
+    start = time.time()
+    start_height = None
+    last_height = None
+    last_progress = start
+    while not delay_event.is_set():
+        rv_js = json.loads(urlopen(url).read())
+        if float(rv_js[balance_key]) >= expect_amount:
+            return
+        height = rv_js["blocks"]
+        now = time.time()
+        if start_height is None:
+            start_height = height
+        if height != last_height:
+            last_height = height
+            last_progress = now
+        if now - last_progress > stall_seconds:
+            raise ValueError(
+                f"Expect {balance_key} {expect_amount}: chain stalled at {height} for {stall_seconds}s"
+            )
+        if now - start > min_wait and height - start_height >= min_blocks:
+            raise ValueError(
+                f"Expect {balance_key} {expect_amount}: not confirmed after {height - start_height} blocks"
+            )
+        delay_event.wait(delay_time)
 
 
 def wait_for_unspent(

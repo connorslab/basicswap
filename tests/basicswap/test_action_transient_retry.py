@@ -9,6 +9,7 @@ Unit tests for queued action retries: transient daemon/RPC/Electrum failures
 must retry the action instead of erroring the bid and deleting the action row.
 """
 
+import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -65,6 +66,8 @@ class FakeCursor:
             return FakeResult(self.action_rows)
         if query.startswith("SELECT COUNT(*) FROM actions"):
             return FakeResult([(0,)])
+        if query.startswith("SELECT 1 FROM actions WHERE action_id"):
+            return FakeResult([(1,)])
         return FakeResult([])
 
 
@@ -77,6 +80,9 @@ def make_swap_client(action_rows):
     sc.delay_event = SimpleNamespace(is_set=lambda: False)
     sc.errored_bids = []
     sc.events = []
+    sc._activate_retry = set()
+    sc._activate_failed = set()
+    sc.glue_server = None
 
     cursor = FakeCursor(action_rows)
     sc._test_cursor = cursor
@@ -129,10 +135,13 @@ def run_actions_with_error(error, action_type=ActionTypes.REDEEM_ITX):
 
 
 def retried_action_ids(sc):
-    for query, params in sc._test_cursor.executed:
-        if "NOT IN" in query and params:
-            return [v for k, v in params.items() if k.startswith("retry_")]
-    return []
+    """The selected actions checkQueuedActions kept for its next pass."""
+    deleted = {
+        params["action_id"]
+        for query, params in sc._test_cursor.executed
+        if query == "DELETE FROM actions WHERE action_id = :action_id"
+    }
+    return [row[0] for row in sc._test_cursor.action_rows if row[0] not in deleted]
 
 
 class TestTransientErrorMatching(unittest.TestCase):
@@ -211,6 +220,87 @@ class TestQueuedActionRetry(unittest.TestCase):
 
         self.assertEqual(retried_action_ids(sc), [])
         self.assertEqual(sc.errored_bids, [])
+
+    def test_each_action_commits_alone_and_the_glue_runs_between(self):
+        action_rows = [
+            (ACTION_ID, int(ActionTypes.REDEEM_ITX), BID_ID),
+            (ACTION_ID + 1, int(ActionTypes.REDEEM_ITX), BID_ID),
+        ]
+        sc = make_swap_client(action_rows)
+        steps = []
+        sc.closeDB = lambda cursor, commit=True: steps.append(("close", commit))
+        sc.glue_server = SimpleNamespace(betweenSwapWork=lambda: steps.append("glue"))
+
+        with patch(
+            "basicswap.basicswap.atomic_swap_1.redeemITx",
+            side_effect=lambda swap_client, bid_id, cursor: steps.append("redeem"),
+        ):
+            sc.checkQueuedActions()
+        deleted = [
+            params["action_id"]
+            for query, params in sc._test_cursor.executed
+            if query == "DELETE FROM actions WHERE action_id = :action_id"
+        ]
+        self.assertEqual(deleted, [ACTION_ID, ACTION_ID + 1])
+        self.assertEqual(
+            steps, [("close", False)] + ["redeem", ("close", True), "glue"] * 2
+        )
+
+    def test_an_action_queued_between_actions_is_left_for_the_next_pass(self):
+        db = sqlite3.connect(":memory:")
+        db.execute(
+            "CREATE TABLE actions (action_id INTEGER PRIMARY KEY, active_ind INTEGER,"
+            " action_type INTEGER, trigger_at INTEGER, linked_id BLOB)"
+        )
+        db.execute(
+            "INSERT INTO actions VALUES (?, 1, ?, 1000, ?)",
+            (ACTION_ID, int(ActionTypes.REDEEM_ITX), BID_ID),
+        )
+        sc = make_swap_client([])
+        sc.openDB = lambda cursor=None: db.cursor()
+        queued = ACTION_ID + 1
+
+        def release_received():
+            db.execute(
+                "INSERT OR IGNORE INTO actions VALUES (?, 1, ?, 1000, ?)",
+                (queued, int(ActionTypes.REDEEM_ITX), BID_ID),
+            )
+
+        sc.glue_server = SimpleNamespace(betweenSwapWork=release_received)
+        with patch(
+            "basicswap.basicswap.atomic_swap_1.redeemITx",
+            side_effect=lambda swap_client, bid_id, cursor: None,
+        ):
+            sc.checkQueuedActions()
+        left = [row[0] for row in db.execute("SELECT action_id FROM actions")]
+        self.assertEqual(left, [queued])
+
+    def test_an_action_removed_between_actions_does_not_run(self):
+        db = sqlite3.connect(":memory:")
+        db.execute(
+            "CREATE TABLE actions (action_id INTEGER PRIMARY KEY, active_ind INTEGER,"
+            " action_type INTEGER, trigger_at INTEGER, linked_id BLOB)"
+        )
+        removed = ACTION_ID + 1
+        for action_id in (ACTION_ID, removed):
+            db.execute(
+                "INSERT INTO actions VALUES (?, 1, ?, 1000, ?)",
+                (action_id, int(ActionTypes.REDEEM_ITX), BID_ID),
+            )
+        sc = make_swap_client([])
+        sc.openDB = lambda cursor=None: db.cursor()
+
+        def swap_abandoned():
+            db.execute("DELETE FROM actions WHERE action_id = ?", (removed,))
+
+        sc.glue_server = SimpleNamespace(betweenSwapWork=swap_abandoned)
+        redeemed = []
+        with patch(
+            "basicswap.basicswap.atomic_swap_1.redeemITx",
+            side_effect=lambda swap_client, bid_id, cursor: redeemed.append(bid_id),
+        ):
+            sc.checkQueuedActions()
+        self.assertEqual(redeemed, [BID_ID])
 
 
 class TestInitiateRedeemRequeue(unittest.TestCase):
@@ -298,20 +388,9 @@ def make_activation_client():
     ci = BTCInterface(coin_settings, "regtest")
     ci._log = BSXLogger("test")
     ci._connection_type = "electrum"
-    backend = SimpleNamespace(_server=SimpleNamespace(primary_key=lambda: "a"))
+    backend = SimpleNamespace()
     ci._backend = backend
     ci.getBackend = lambda: backend
-    ci._header_syncs = {"a": object()}
-    header = {
-        "version": 1,
-        "prev_block_hash": "00" * 32,
-        "merkle_root": "00" * 32,
-        "timestamp": 1700000000,
-        "bits": 0x207FFFFF,
-        "nonce": 0,
-        "block_height": 100,
-    }
-    ci._readHeaderElectrum = lambda sync, height: header
 
     offer = Offer(
         offer_id=b"offer",
@@ -338,6 +417,7 @@ def make_activation_client():
     sc.log = BSXLogger("test")
     sc.swaps_in_progress = {}
     sc._activate_retry = set()
+    sc._activate_failed = set()
     sc.coin_clients = {
         Coins.BTC: {
             "watched_outputs": [],
@@ -368,28 +448,10 @@ def make_activation_client():
     sc.events = []
     sc.logEvent = lambda concept, linked_id, event, msg, cursor: sc.events.append(event)
     sc.logException = lambda msg: None
-    sc.deactivated = []
-    sc.deactivateBid = lambda cursor, offer, bid: sc.deactivated.append(bid.bid_id)
     return sc, ci
 
 
 class TestBidActivationRetry(unittest.TestCase):
-    def test_unsynced_headers_retry_activation(self):
-        from basicswap.basicswap_util import EventLogTypes
-
-        sc, ci = make_activation_client()
-
-        sc.loadFromDB()
-        self.assertEqual(sc._activate_retry, {BID_ID})
-        self.assertNotIn(BID_ID, sc.swaps_in_progress)
-
-        ci._headers_synced = True
-        sc.retryBidActivation()
-        self.assertEqual(sc._activate_retry, set())
-        self.assertIn(BID_ID, sc.swaps_in_progress)
-        self.assertEqual(sc.deactivated, [])
-        self.assertNotIn(EventLogTypes.ERROR, sc.events)
-
     def test_recorded_lock_tx_inputs_locked_again(self):
         import json
 
@@ -401,7 +463,6 @@ class TestBidActivationRetry(unittest.TestCase):
         )
 
         sc, ci = make_activation_client()
-        ci._headers_synced = True
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(5, 1)))
         tx.vin.append(CTxIn(COutPoint(6, 2)))
@@ -425,3 +486,40 @@ class TestBidActivationRetry(unittest.TestCase):
                 (f"{6:064x}", 2, BID_ID, 86400),
             ],
         )
+
+    def test_transient_failure_is_retried(self):
+        from basicswap.basicswap_util import EventLogTypes
+
+        sc, ci = make_activation_client()
+        loadBidTxns = sc.loadBidTxns
+
+        def timed_out(bid, cursor):
+            raise TimeoutError("timed out")
+
+        sc.loadBidTxns = timed_out
+        sc.loadFromDB()
+        self.assertEqual(sc._activate_retry, {BID_ID})
+        self.assertNotIn(BID_ID, sc.swaps_in_progress)
+        self.assertNotIn(EventLogTypes.ERROR, sc.events)
+
+        sc.loadBidTxns = loadBidTxns
+        sc.retryBidActivation()
+        self.assertEqual(sc._activate_retry, set())
+        self.assertIn(BID_ID, sc.swaps_in_progress)
+
+    def test_permanent_failure_leaves_bid_as_it_was(self):
+        from basicswap.basicswap_util import EventLogTypes
+
+        sc, ci = make_activation_client()
+        bid = sc.query(None, None)[0]
+        state_before = bid.state
+
+        def bad_row(bid, cursor):
+            raise ValueError("bad row")
+
+        sc.loadBidTxns = bad_row
+        sc.loadFromDB()
+        self.assertEqual(sc._activate_retry, set())
+        self.assertNotIn(BID_ID, sc.swaps_in_progress)
+        self.assertEqual(bid.state, state_before)
+        self.assertIn(EventLogTypes.ERROR, sc.events)

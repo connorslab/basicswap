@@ -162,8 +162,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Run flake8
       run: |
         flake8
@@ -190,8 +191,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Prepare core versions file
       run: |
         # Print the core versions to a file for caching
@@ -239,7 +241,7 @@ jobs:
               export PARTICL_BINDIR="$BIN_DIR/particl"
               export BITCOIN_BINDIR="$BIN_DIR/bitcoin"
               export XMR_BINDIR="$BIN_DIR/monero"
-              pytest -x tests/basicswap/test_btc_xmr.py::TestBTC -k "test_003_api or test_02_a_leader_recover_a_lock_tx or test_03_a_follower_recover_a_lock_tx or test_11_fee_validation"
+              pytest -x tests/basicswap/test_btc_xmr.py::TestBTC -k "test_003_api or test_01_e_dropped_lock_spend or test_02_a_leader_recover_a_lock_tx or test_03_a_follower_recover_a_lock_tx or test_11_fee_validation"
           - name: test_batched_bids
             command: |
               export PYTHONPATH=$(pwd)
@@ -320,8 +322,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Prepare core versions file
       run: |
         basicswap-prepare --version --withcoins="$BASE_COINS" | tail -n +2 > core_versions.txt
@@ -371,8 +374,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Prepare core versions file
       run: |
         basicswap-prepare --version --withcoins="$BASE_COINS" | tail -n +2 > core_versions.txt
@@ -383,12 +387,20 @@ jobs:
         key: cores-${{ runner.os }}-${{ hashFiles('**/core_versions.txt') }}
         fail-on-cache-miss: true
     - name: Run ${{ matrix.name }}
+      id: run_test
       run: |
         export PYTHONPATH=$(pwd)
         export PARTICL_BINDIR="$BIN_DIR/particl"
         export BITCOIN_BINDIR="$BIN_DIR/bitcoin"
         export XMR_BINDIR="$BIN_DIR/monero"
         pytest tests/basicswap/test_btc_xmr.py::${{ matrix.klass || 'TestBTC' }} -k "${{ matrix.tests }}"
+    - name: Print Particl logs on failure
+      if: ${{ failure() && steps.run_test.conclusion == 'failure' }}
+      run: |
+        for i in 0 1 2; do
+          echo "=== part_${i} debug.log ==="
+          tail -n 300 /tmp/basicswap/part_${i}/regtest/debug.log || true
+        done
 
   test_evm:
     needs: [changes, prepare-cores]
@@ -407,8 +419,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Install Foundry
       uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1.9.2
       with:
@@ -455,8 +468,9 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt --require-hashes
-        pip install .[dev]
+        pip install -r requirements-build.txt --require-hashes
+        pip install -r requirements.txt --require-hashes --no-build-isolation
+        pip install --no-build-isolation .[dev]
     - name: Prepare core versions file
       run: |
         basicswap-prepare --version --withcoins="$BASE_COINS" | tail -n +2 > core_versions.txt

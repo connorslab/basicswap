@@ -129,9 +129,12 @@ def publishNostrSmsg(
     smsg_msg: bytes,
     sign_privkey: bytes = None,
     process_on_ack: bool = False,
+    expire_at: int = None,
 ) -> None:
     client: NostrClient = network["client"]
     expiration: int = smsgGetTimestamp(smsg_msg) + smsgGetTTL(smsg_msg)
+    if expire_at is not None:
+        expiration = min(expiration, expire_at)
     event = client.buildEvent(
         encode_base64(smsg_msg),
         expiration=expiration,
@@ -156,6 +159,7 @@ def sendNostrMsg(
     pubkey_to: bytes = None,
     sign_privkey: bytes = None,
     smsg_version: bytes = SMSG_VERSION_LEGACY,
+    expire_at: int = None,
 ) -> bytes:
     self.logD(LC.NET, "sendNostrMsg")
 
@@ -179,6 +183,7 @@ def sendNostrMsg(
         network,
         smsg_msg,
         sign_privkey=sign_privkey,
+        expire_at=expire_at,
         process_on_ack=payload[:1] == bytes([MessageTypes.OFFER_REVOKE]),
     )
 
@@ -187,9 +192,9 @@ def sendNostrMsg(
     return smsg_id
 
 
-def forwardNostrMsg(self, network, smsg_msg: bytes, process_on_ack: bool = False) -> bytes:
+def forwardNostrMsg(self, network, smsg_msg: bytes, expire_at: int = None, process_on_ack: bool = False) -> bytes:
     smsg_id = smsgGetID(smsg_msg)
-    publishNostrSmsg(self, network, smsg_msg, process_on_ack=process_on_ack)
+    publishNostrSmsg(self, network, smsg_msg, expire_at=expire_at, process_on_ack=process_on_ack)
     return smsg_id
 
 

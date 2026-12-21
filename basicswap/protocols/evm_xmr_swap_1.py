@@ -37,7 +37,6 @@ from basicswap.basicswap_util import (
     EventLogTypes,
     getLastBidState,
     KeyTypes,
-    MessageNetworkLinkTypes,
     MessageTypes,
     NotificationTypes as NT,
     SwapTypes,
@@ -60,7 +59,6 @@ from basicswap.interface.evm import keys as evmkeys
 from basicswap.interface.evm.swapfactory import SwapFactory
 from basicswap.interface.evm.rpc import EthRpcError, ReceiptTimeout
 from basicswap import multibid
-from basicswap.network.bsx_network import networkTypeToID
 from basicswap.network.util import getMsgPubkey
 from . import ProtocolInterface
 
@@ -662,9 +660,7 @@ def processEvmXmrBid(self, msg) -> None:
         bid_addr=msg["from"],
         pk_bid_addr=getMsgPubkey(self, msg),
         was_received=True,
-        message_nets=self.selectMessageNetString(
-            [networkTypeToID(msg.get("msg_net", "smsg"))], bid_data.message_nets
-        ),
+        message_nets=self.replyMessageNets(msg, bid_data.message_nets),
     )
     evm_swap = EvmXmrSwap(
         bid_id=bid_id,
@@ -684,13 +680,7 @@ def processEvmXmrBid(self, msg) -> None:
         cursor = self.openDB()
         self.addRecvBidNetworkLink(msg, bid_id, cursor)
         self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
-        self.addMessageNetworkLink(
-            Concepts.BID,
-            bid_id,
-            MessageNetworkLinkTypes.RECEIVED_ON,
-            networkTypeToID(msg.get("type", "smsg")),
-            cursor,
-        )
+        self.addReceivedOnLink(Concepts.BID, bid_id, msg, cursor)
         if _xmrInterface(self, offer).curve_type() != Curves.ed25519:
             receiveEvmXmrBid(self, bid, cursor)
     finally:
@@ -1602,8 +1592,20 @@ def markEvmReady(self, bid_id: bytes, cursor) -> None:
     if state_name == "PENDING" and bid.debug_ind == DebugTypes.DONT_RELEASE_COIN_A_LOCK:
         _debugTweak(self, bid, cursor)
     elif state_name == "PENDING":
+        margin: int = self._sc_lock_release_min_margin
         lock_remaining: int = evm_swap.timeout1 - _chainTime(self, evm_swap)
-        if lock_remaining > self._sc_lock_release_min_margin:
+        if lock_remaining > margin:
+            hold_ended: bool = lock_remaining <= 2 * margin
+            if self.holdLateCompletion(
+                offer,
+                bid,
+                None if hold_ended else ActionTypes.SEND_EVM_LOCK_READY,
+                cursor,
+            ):
+                if hold_ended:
+                    # From timeout1 the XMR side can claim without setReady
+                    refundEvmLock(self, bid_id, cursor)
+                return
             ci_evm = self.ci(evm_swap.evm_coin)
             contract = _contract(self, evm_swap)
             try:
@@ -1639,7 +1641,7 @@ def markEvmReady(self, bid_id: bytes, cursor) -> None:
             # The XMR side can claim once timeout1 passes
             self.log.warning(
                 f"Not marking EVM lock ready for bid {self.log.id(bid_id)}, "
-                f"timeout1 too close: {lock_remaining} <= {self._sc_lock_release_min_margin}."
+                f"timeout1 too close: {lock_remaining} <= {margin}."
             )
     bid.setState(BidStates.XMR_SWAP_LOCK_RELEASED)
     self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap, save_in_progress=offer)
@@ -1662,6 +1664,10 @@ def claimEvmLock(self, bid_id: bytes, cursor) -> None:
         self.log.warning(
             f"EVM lock for bid {self.log.id(bid_id)} is not claimable ({state_name})."
         )
+        return
+    if now < evm_swap.timeout3 and self.holdLateCompletion(
+        offer, bid, ActionTypes.CLAIM_EVM_LOCK, cursor
+    ):
         return
     ci_evm = self.ci(evm_swap.evm_coin)
     contract = _contract(self, evm_swap)
@@ -1827,9 +1833,10 @@ def refundEvmLock(self, bid_id: bytes, cursor) -> None:
         return
     deadline: int = evm_swap.timeout1 if early else evm_swap.timeout3
     margin: int = self._sc_lock_release_min_margin
-    # Each refund window closes a margin before its deadline, so in its last
-    # margin a price above the cap must not keep the refund unsigned
-    capped: bool = now < deadline - 2 * margin
+    # Each refund window closes a margin before its deadline, so from a margin
+    # before that a price above the cap must not keep the refund unsigned or unbumped
+    uncapped_from: int = deadline - 2 * margin
+    capped: bool = now < uncapped_from
     try:
         # Unsent by timeout1, the XMR side can claim without having locked
         receipt = ci_evm.sendTx(
@@ -1838,7 +1845,7 @@ def refundEvmLock(self, bid_id: bytes, cursor) -> None:
             ),
             "refund",
             bid_id,
-            bump_at=deadline - margin,
+            bump_at=uncapped_from,
             error_decoder=contract.decode_error,
         )
     except ReceiptTimeout:
@@ -1926,7 +1933,9 @@ def checkEvmXmrBidState(self, bid_id: bytes, bid, offer):
                 _xmrCheckEvmLock(self, bid_id, bid, offer, evm_swap, cursor)
 
         elif state == BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED:
-            if we_are_evm:
+            if not we_are_evm:
+                _xmrCheckEvmLock(self, bid_id, bid, offer, evm_swap, cursor)
+            else:
                 _queueDrip(self, bid_id, evm_swap, cursor)
                 _queueAction(
                     self,
@@ -2078,6 +2087,14 @@ def _xmrCheckEvmLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
         return
     if _lockEnded(self, bid_id, bid, offer, evm_swap, state_name, False, cursor):
         return
+    if bid.state == BidStates.XMR_SWAP_SCRIPT_COIN_LOCKED:
+        try:
+            _trackXmrLock(self, offer, bid, evm_swap, cursor)
+        except Exception as e:
+            # setReady and timeout1 don't depend on it
+            self.log.warning(
+                f"Looking up our {_xmrInterface(self, offer).ticker_mainnet()} lock for bid {self.log.id(bid_id)} failed: {e}"
+            )
     if state_name == "READY":
         # A reorg could swap setReady for a refund, reverting our claim and leaking its secret
         state_name = _contract(self, evm_swap).stage(
@@ -2092,6 +2109,24 @@ def _xmrCheckEvmLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
         bid.setState(BidStates.XMR_SWAP_LOCK_RELEASED)
         self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
         self.commitDB()
+    elif bid.state == BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED:
+        self.noteLateRelease(offer, bid, _xmrInterface(self, offer), cursor)
+
+
+def _trackXmrLock(self, offer, bid, evm_swap, cursor) -> bool | None:
+    """Record the XMR lock, moving to NOSCRIPT_COIN_LOCKED once it's confirmed; _findXmrLock's result."""
+    found: bool | None = _findXmrLock(self, offer, bid, evm_swap, cursor)
+    if found:
+        ci_xmr = _xmrInterface(self, offer)
+        lock_height = bid.xmr_b_lock_tx.chain_height
+        if lock_height > 0 and (
+            ci_xmr.getChainHeight() - lock_height >= ci_xmr.blocks_confirmed
+        ):
+            self.logBidEvent(bid.bid_id, EventLogTypes.LOCK_TX_B_CONFIRMED, "", cursor)
+            bid.setState(BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED)
+        self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
+        self.commitDB()
+    return found
 
 
 def _evmCheckMoneroLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
@@ -2104,19 +2139,7 @@ def _evmCheckMoneroLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
 
     ci_xmr = _xmrInterface(self, offer)
     try:
-        found: bool | None = _findXmrLock(self, offer, bid, evm_swap, cursor)
-        if found:
-            lock_height = bid.xmr_b_lock_tx.chain_height
-            confirmed = lock_height > 0 and (
-                ci_xmr.getChainHeight() - lock_height >= ci_xmr.blocks_confirmed
-            )
-            if confirmed:
-                self.logBidEvent(bid_id, EventLogTypes.LOCK_TX_B_CONFIRMED, "", cursor)
-                bid.setState(BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED)
-            self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap)
-            self.commitDB()
-            if confirmed:
-                return
+        found: bool | None = _trackXmrLock(self, offer, bid, evm_swap, cursor)
     except Exception as e:
         # Unknown: past timeout1 the peer can claim without a lock, so the
         # refunds that don't depend on it must still fire
@@ -2124,6 +2147,9 @@ def _evmCheckMoneroLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
             f"Looking up the {ci_xmr.ticker_mainnet()} lock for bid {self.log.id(bid_id)} failed: {e}"
         )
         found = None
+    in_pool: bool = _checkLateXmrLock(self, offer, bid, evm_swap, ci_xmr, found, cursor)
+    if bid.state == BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED:
+        return
 
     # With no XMR lock mined, refund soon after the EVM lock, while it can't be
     # late; timeout1 - 2 margins is the fallback if this node was down
@@ -2131,13 +2157,40 @@ def _evmCheckMoneroLock(self, bid_id, bid, offer, evm_swap, cursor) -> None:
     now: int = _chainTime(self, evm_swap)
     confirmed_now: int = _confirmedChainTime(self, evm_swap)
     if _evmRefundable(evm_swap, state_name, now, confirmed_now, margin) and (
-        (found is False and now >= evm_swap.xmr_lock_deadline)
+        (found is False and not in_pool and now >= evm_swap.xmr_lock_deadline)
         or now >= evm_swap.timeout1 - 2 * margin
         or confirmed_now >= evm_swap.timeout2
     ):
         _queueAction(
             self, bid_id, ActionTypes.REFUND_EVM_LOCK, "Refunding EVM lock", cursor
         )
+
+
+def _checkLateXmrLock(self, offer, bid, evm_swap, ci_xmr, found, cursor) -> bool:
+    """EVM side: True while the XMR lock is unmined in the pool."""
+    in_pool: bool = False
+    try:
+        if found is False:
+            kbv, Kbs = sharedKeys(self, ci_xmr, evm_swap)
+            in_pool = self.seenLockB(
+                ci_xmr, bid, kbv, Kbs, evmAmountsForBid(self, offer, bid)[1], cursor
+            )
+        if self.rateCheckLink(offer, cursor)[0] is None:
+            return in_pool
+        self.noteLateLock(
+            offer,
+            bid,
+            self.ci(evm_swap.evm_coin),
+            _lockReceipt(self, evm_swap)["blockNumber"],
+            ci_xmr,
+            lambda: bool(found) or in_pool,
+            cursor,
+        )
+    except Exception as e:
+        self.log.warning(
+            f"Checking the {ci_xmr.ticker_mainnet()} lock pool for bid {self.log.id(bid.bid_id)} failed: {e}"
+        )
+    return in_pool
 
 
 def _queueDrip(self, bid_id, evm_swap, cursor) -> None:

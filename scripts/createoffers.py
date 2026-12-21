@@ -42,7 +42,7 @@ Create offers
             # Optional
             "enabled": Set to false to ignore offer template.
             "swap_type": Type of swap, defaults to "adaptor_sig"
-            "lock_hours": Contract lock period in hours. One of 4, 8, 12 or 24 (default: 24).
+            "lock_hours": Contract lock period in hours. One of 4, 8, 12 or 24 (default: 4).
             "min_swap_amount": Sets "amt_bid_min" on the offer, minimum purchase quantity when offer amount is variable.
             "revoke_drift_percent": Revoke and repost a live offer when its rate differs from the current template rate by more than this percent (minimum 0.5), 0 disables (default: the larger of "ratetweakpercent" and 1, or 0 for "static", "only" and "minrate" rate modes).
         },
@@ -63,7 +63,7 @@ Create offers
             "max_concurrent": Maximum number of bids to have active at once, default 1.
             "amount_variable": Can send bids below the set "amount" where possible if true.
             "max_coin_from_balance": Won't send bids if wallet amount of "coin_from" would be above.
-            "address": Address offer is sent from, default will generate a new address per bid.
+            "address": Address bid is sent from. "auto" (default) reuses the address last bid from to the offer's maker, or a new address if none; -1 always uses a new address.
             "use_balance_bidding": If true, calculates bid amount as (wallet_balance - offer_min_amount) instead of using template amount.
         },
         ...
@@ -79,6 +79,7 @@ from basicswap.basicswap_util import BidStates
 
 import argparse
 import json
+import math
 import os
 import random
 import shutil
@@ -140,7 +141,7 @@ DEFAULT_STATE_FILE: str = "createoffers_state.json"
 
 # Contract lock period options offered in the AMM GUI, in hours.
 VALID_LOCK_HOURS: tuple = (4, 8, 12, 24)
-DEFAULT_LOCK_HOURS: int = 24
+DEFAULT_LOCK_HOURS: int = 4
 MIN_REVOKE_DRIFT_PERCENT: float = 0.5
 
 def post_req(url: str, json_data=None, auth_header_val=None):
@@ -393,9 +394,9 @@ def read_config_locked(args, known_coins):
             offer_template["amount_step"] = min_swap_size
             num_changes += 1
         amount_step = float(offer_template["amount_step"])
-        if amount_step < min_swap_size:
+        if not math.isfinite(amount_step) or amount_step <= 0:
             print(
-                f"Invalid amount_step for {offer_template['name']}: must be >= {min_swap_size}, setting to {min_swap_size}"
+                f"Invalid amount_step for {offer_template['name']}: must be positive, setting to {min_swap_size}"
             )
             offer_template["amount_step"] = min_swap_size
             num_changes += 1
@@ -1071,14 +1072,14 @@ def process_offers(args, config, script_state) -> None:
                 template_offer_ids.add(prev_offer["offer_id"])
 
         use_rate = None
-        if get_adjust_rates_mode(offer_template, config) in (
+        oracle_priced: bool = get_adjust_rates_mode(offer_template, config) not in (
             "static",
             "only",
             "minrate",
-        ):
-            default_drift_percent = 0.0
-        else:
-            default_drift_percent = max(offer_template["ratetweakpercent"], 1.0)
+        )
+        default_drift_percent = (
+            max(offer_template["ratetweakpercent"], 1.0) if oracle_priced else 0.0
+        )
         revoke_drift_percent = float(
             offer_template.get("revoke_drift_percent", default_drift_percent)
         )
@@ -1323,6 +1324,10 @@ def process_offers(args, config, script_state) -> None:
         if "min_swap_amount" in offer_template:
             offer_data["amt_bid_min"] = min_swap_amount
 
+        if oracle_priced and revoke_drift_percent > 0:
+            offer_data["rate_check_tweak"] = offer_template["ratetweakpercent"]
+            offer_data["rate_check_drift"] = revoke_drift_percent
+
         offer_mode = offer_template.get("offer_mode", "standing")
         offer_data["offer_mode"] = offer_mode
         if offer_mode == "fixed_total":
@@ -1495,8 +1500,8 @@ def process_bids(args, config, script_state) -> None:
 
             if "address" in bid_template:
                 addr_from = bid_template["address"]
-                if addr_from != -1 and addr_from != "auto":
-                    bid_data["addr_from"] = addr_from
+                if addr_from != "auto":
+                    bid_data["addr_from"] = str(addr_from)
 
             if config.get("test_mode", False):
                 print("Would create bid: {}".format(bid_data))

@@ -617,7 +617,7 @@
                       <li><span class="font-semibold">max_concurrent:</span> Maximum number of bids to have active at once (default: 1)</li>
                       <li><span class="font-semibold">amount_variable:</span> Can send bids below the set amount where possible</li>
                       <li><span class="font-semibold">max_coin_from_balance:</span> If needed, uncomment and set to limit bids when wallet amount is above this</li>
-                      <li><span class="font-semibold">address:</span> Address bid is sent from (auto = generate new address per bid)</li>
+                      <li><span class="font-semibold">address:</span> Address bid is sent from (auto = the address last bid from to the maker, or a new address if none; -1 = always a new address)</li>
                       <li><span class="font-semibold">min_swap_amount:</span> Minimum swap amount for variable amount bids</li>
                       <li><span class="font-semibold">use_balance_bidding:</span> If true, calculates bid amount as (wallet_balance - offer_min_amount) instead of using template amount</li>
                       <li><span class="font-semibold">offers_to_bid_on:</span> Filter offers to bid on: <strong>"auto_accept_only"</strong> (only auto-accept offers, default), <strong>"all"</strong> (any offer), <strong>"known_only"</strong> (known identities only)</li>
@@ -951,7 +951,7 @@
                         <label for="add-offer-amount-step" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Offer Size Increment <span class="text-red-500">*</span></label>
                         <input type="text" id="add-offer-amount-step" pattern="[0-9]*\.?[0-9]*" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500" placeholder="e.g., 5.0" required>
                         <small class="text-xs text-gray-500 dark:text-gray-400">
-                          How much to adjust offer size when partially filled. Must be between <span id="add-offer-amount-step-min">the maker coin's minimum</span> and your offer amount.
+                          How much to adjust offer size when partially filled. Use a positive increment up to your offer amount. Posted offers still have to meet the coin minimum.
                         </small>
                       </div>
                     </div>
@@ -1047,16 +1047,15 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                           </svg>
                           <select id="add-offer-lock-hours" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
-                            <option value="4">4 hours</option>
+                            <option value="4" selected>4 hours (default)</option>
                             <option value="8">8 hours</option>
                             <option value="12">12 hours</option>
-                            <option value="24" selected>24 hours (default)</option>
+                            <option value="24">24 hours</option>
                           </select>
                         </div>
                       </div>
                     </div>
 
-                    {% if debug_ui_mode %}
                     <div class="grid grid-cols-2 gap-4">
                     <div>
                       <label for="add-offer-automation-strategy" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Which bids to accept automatically</label>
@@ -1072,7 +1071,6 @@
                       </div>
                     </div>
                     </div>
-                    {% endif %}
 
                     {% if debug_ui_mode %}
                     <div class="border-t border-gray-200 dark:border-gray-600 pt-4">
@@ -1316,7 +1314,7 @@
                         <label for="edit-offer-amount-step" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Offer Size Increment <span class="text-red-500">*</span></label>
                         <input type="text" id="edit-offer-amount-step" pattern="[0-9]*\.?[0-9]*" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500" placeholder="e.g., 5.0" required>
                         <small class="text-xs text-gray-500 dark:text-gray-400">
-                          How much to adjust offer size when partially filled. Must be between <span id="edit-offer-amount-step-min">the maker coin's minimum</span> and your offer amount.
+                          How much to adjust offer size when partially filled. Use a positive increment up to your offer amount. Posted offers still have to meet the coin minimum.
                         </small>
                       </div>
                     </div>
@@ -1412,16 +1410,15 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                           </svg>
                           <select id="edit-offer-lock-hours" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 appearance-none">
-                            <option value="4">4 hours</option>
+                            <option value="4">4 hours (default)</option>
                             <option value="8">8 hours</option>
                             <option value="12">12 hours</option>
-                            <option value="24">24 hours (default)</option>
+                            <option value="24">24 hours</option>
                           </select>
                         </div>
                       </div>
                     </div>
 
-                    {% if debug_ui_mode %}
                     <div class="grid grid-cols-2 gap-4">
                     <div>
                       <label for="edit-offer-automation-strategy" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Which bids to accept automatically</label>
@@ -1437,7 +1434,6 @@
                       </div>
                     </div>
                     </div>
-                    {% endif %}
 
                     {% if debug_ui_mode %}
                     <div class="border-t border-gray-200 dark:border-gray-600 pt-4">

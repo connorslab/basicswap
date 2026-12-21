@@ -45,10 +45,12 @@ from basicswap.chainparams import (
     Coins,
     evm_contract_coins,
     getCoinIdFromName,
+    xmr_based_coins,
 )
 
 from basicswap.util import format_amount
 from tests.basicswap.util.common import (
+    getTickerFromCoinId,
     prepare_balance,
     wait_for_balance,
     post_json_api,
@@ -56,7 +58,6 @@ from tests.basicswap.util.common import (
 )
 from tests.basicswap.test_electrum import (
     TestFunctions,
-    getTickerFromCoinId,
     is_reverse_bid,
     wait_for_bid_state,
     wait_for_bid_states,
@@ -539,6 +540,11 @@ class Test(TestFunctions):
     def test_06_preselect_bid_inputs(self):
         self.requireAdaptorPair()
         coin_from, coin_to = (self.test_coin_a, self.test_coin_b)
+        if not is_reverse_bid(coin_from, coin_to) and coin_to in xmr_based_coins + (
+            Coins.PART_ANON,
+            Coins.PART_BLIND,
+        ):
+            self.skipTest(f"{coin_to.name} as coin B can't preselect bid inputs")
         port_node_from, port_node_to = (self.port_node_0, self.port_node_1)
         logger.info(
             f"---------- Test {coin_from.name} ({port_node_from}) to {coin_to.name} ({port_node_to}) Preselected bid inputs"

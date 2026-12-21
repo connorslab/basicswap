@@ -20,6 +20,7 @@ from basicswap.util import (
 from basicswap.chainparams import (
     INTERNAL_WALLET_COINS,
     require_public_wallet,
+    electrum_coins,
     Coins,
     getCoinIdFromTicker,
     xmr_based_coins,
@@ -618,9 +619,9 @@ def page_wallet(self, url_split, post_string):
                 )
 
         if k == Coins.LTC and ci.useBackend() is False:
-            mweb_value: int = ci.getMWEBBalance()
-            if mweb_value > 0:
-                wallet_data["mweb_in_plain"] = ci.format_amount(mweb_value)
+            for field in ("mweb_in_plain", "mweb_in_plain_pending"):
+                if field in w:
+                    wallet_data[field] = w[field]
         if show_utxo_groups:
             utxo_groups = ""
             unspent_by_addr = ci.getUnspentsByAddr()
@@ -674,7 +675,7 @@ def page_wallet(self, url_split, post_string):
                 transactions = format_transactions(ci, raw_txs, coin_id)
             else:
                 if (
-                    coin_id in (Coins.BTC, Coins.LTC, Coins.BTCB2)
+                    coin_id in electrum_coins
                     and swap_client._check_electrum_legacy_funds
                 ):
                     legacy_funds_info = swap_client.getElectrumLegacyFundsInfo(coin_id)

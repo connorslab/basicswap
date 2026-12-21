@@ -68,8 +68,6 @@
             result.fail('amount_step', 'Offer Size Increment must be greater than zero.');
         } else if (!isNaN(amount) && step > amount) {
             result.fail('amount_step', `Offer Size Increment (${step}) cannot be greater than the offer amount (${amount}).`);
-        } else {
-            checkAtLeastCoinMin(offer, 'amount_step', 'Offer Size Increment', step, result);
         }
 
         if (isSet(offer.min_swap_amount)) {

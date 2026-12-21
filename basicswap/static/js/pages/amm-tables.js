@@ -1690,11 +1690,6 @@ const AmmTablesManager = (function() {
         const minAmount = window.AmmTemplateValidation.coinMinAmount(coinFrom);
         if (minAmount === null) return;
 
-        const hint = document.getElementById(`${prefix}-offer-amount-step-min`);
-        if (hint) {
-            hint.textContent = `${minAmount} ${coinFrom}`;
-        }
-
         if (prefix !== 'add') return;
         COIN_MIN_FIELDS.forEach(suffix => {
             const input = document.getElementById(`add-${suffix}`);
@@ -1802,7 +1797,7 @@ const AmmTablesManager = (function() {
             document.getElementById('add-offer-min-coin-from-amt').value = '';
             document.getElementById('add-offer-valid-seconds').value = '3600';
             document.getElementById('add-offer-address').value = 'auto';
-            document.getElementById('add-offer-lock-hours').value = '24';
+            document.getElementById('add-offer-lock-hours').value = '4';
 
             const offerModeSelect = document.getElementById('add-offer-mode');
             if (offerModeSelect) {
@@ -1910,7 +1905,7 @@ const AmmTablesManager = (function() {
             }
             item.adjust_rates_based_on_market = value('offer-adjust-rates');
             item.swap_type = value('offer-swap-type') || 'adaptor_sig';
-            item.lock_hours = parseInt(value('offer-lock-hours')) || 24;
+            item.lock_hours = parseInt(value('offer-lock-hours')) || 4;
             const automationStrategy = field('offer-automation-strategy');
             item.automation_strategy = automationStrategy ? automationStrategy.value : 'accept_all';
             item.offer_mode = value('offer-mode') || 'standing';
@@ -2204,7 +2199,7 @@ const AmmTablesManager = (function() {
                 const coinMin = window.AmmTemplateValidation.coinMinAmount(item.coin_from) || '';
                 document.getElementById('edit-offer-min-swap-amount').value = item.min_swap_amount || coinMin;
                 document.getElementById('edit-offer-amount-step').value = item.amount_step || coinMin;
-                document.getElementById('edit-offer-lock-hours').value = item.lock_hours || '24';
+                document.getElementById('edit-offer-lock-hours').value = item.lock_hours || '4';
                 const editAutomationStrategyElement = document.getElementById('edit-offer-automation-strategy');
                 if (editAutomationStrategyElement) {
                     editAutomationStrategyElement.value = item.automation_strategy || 'accept_all';

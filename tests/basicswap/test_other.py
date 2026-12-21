@@ -35,7 +35,7 @@ from basicswap.basicswap import (
     SwapTypes,
 )
 from basicswap.base import BaseApp
-from basicswap.chainparams import coins_without_segwit, scriptless_coins
+from basicswap.chainparams import chainparams, coins_without_segwit, scriptless_coins
 from basicswap.contrib.mnemonic import Mnemonic
 from basicswap.db import Bid, create_db_, DBMethods, KnownIdentity, Offer, SwapTx
 from basicswap.util import h2b
@@ -726,6 +726,10 @@ class Test(unittest.TestCase):
                 self.assertEqual(bid.state, int(BidStates.BID_SENT))
                 self.assertEqual(sent, [bid.bid_id])
 
+    def test_confirmations_count_from_each_coins_chain_height(self):
+        self.assertEqual(BTCInterface.confirmations(102, 100), 3)
+        self.assertEqual(XMRInterface.confirmations(103, 100), 3)
+
     def test_lock_b_height_is_cleared_when_the_tx_leaves_the_chain(self):
         from basicswap.db import XmrSwap
 
@@ -754,22 +758,22 @@ class Test(unittest.TestCase):
         ci.findTxB = lambda *args, **kwargs: lookups.pop(0)
 
         lookups.append(found)
-        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False))
+        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False)[0])
         self.assertEqual(bid.xmr_b_lock_tx.chain_height, 100)
 
         lookups.append(None)
-        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False))
+        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False)[0])
         self.assertEqual(bid.xmr_b_lock_tx.chain_height, 0)
         lookups.append(None)
-        self.assertFalse(sc.findTxB(ci, xmr_swap, bid, None, False))
+        self.assertFalse(sc.findTxB(ci, xmr_swap, bid, None, False)[0])
 
         lookups.append(dict(found, height=103))
-        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False))
+        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False)[0])
         self.assertEqual(bid.xmr_b_lock_tx.chain_height, 103)
 
         # Replaced by an output of another amount
         lookups.append(dict(found, value=amount_to - 1))
-        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False))
+        self.assertTrue(sc.findTxB(ci, xmr_swap, bid, None, False)[0])
         self.assertEqual(bid.xmr_b_lock_tx.chain_height, 0)
 
     def test_lock_release_waits_for_a_lock_tx_b_that_left_the_chain(self):
@@ -849,6 +853,186 @@ class Test(unittest.TestCase):
         sc.sendXmrBidLockRelease(bid.bid_id, None)
         self.assertEqual(sent, ["bid_addr"])
         self.assertEqual(bid.state, int(BidStates.XMR_SWAP_LOCK_RELEASED))
+
+    @staticmethod
+    def _late_client():
+        from types import SimpleNamespace
+        from basicswap.basicswap_util import PRICE_TRADING_MAX_AGE
+        from basicswap.util import TemporaryError
+
+        sc = BasicSwap.__new__(BasicSwap)
+        sc.fp = None
+        sc.log = BSXLogger("test")
+        sc.now = 1_000_000
+        sc.getTime = lambda: sc.now
+        sc.events = []
+        sc.logBidEvent = lambda bid_id, event_type, msg, cursor: sc.events.append(msg)
+        sc.logBidEventOnChange = (
+            lambda bid_id, event_type, msg, outcome, cursor: sc.events.append(msg)
+        )
+        sc.actions = []
+        sc.createActionInSession = lambda delay, action, bid_id, cursor: (
+            sc.actions.append(action)
+        )
+        sc.updateDB = lambda *args, **kwargs: None
+        sc.data = {"rate_check": {"tweak": 0.0, "drift": 1.0}}
+        sc.rateCheckLink = lambda offer, cursor: (SimpleNamespace(data=None), sc.data)
+        # None: a stale read; recent: the last price is within LATE_PRICE_WAIT_SECONDS
+        sc.market = {"drift": 0.0, "recent": True, "last": 0.0}
+        sc._last_price_fetch_done = 0
+
+        def drift(offer, bid, max_age=PRICE_TRADING_MAX_AGE):
+            if sc.market["drift"] is not None:
+                sc.market["last"] = sc.market["drift"]
+                return sc.market["drift"]
+            if max_age > PRICE_TRADING_MAX_AGE and sc.market["recent"]:
+                return sc.market["last"]
+            raise TemporaryError("no recent price")
+
+        sc.offerMarketDrift = drift
+        offer = Offer(
+            offer_id=secrets.token_bytes(28),
+            coin_from=int(Coins.PART),
+            coin_to=int(Coins.BTC),
+        )
+        bid = Bid(bid_id=secrets.token_bytes(28), state_time=sc.now)
+        return sc, offer, bid
+
+    def test_late_hold_lasts_until_the_market_returns(self):
+        from basicswap.basicswap_util import ActionTypes
+
+        sc, offer, bid = self._late_client()
+        sc.data["late_drift"] = {bid.bid_id.hex(): 0.0}
+        action = ActionTypes.SEND_XMR_LOCK_RELEASE
+        for i in range(120):
+            sc.now += 60
+            sc.market["drift"] = None if i % 2 else 10.0
+            self.assertTrue(sc.holdLateCompletion(offer, bid, action, None))
+        self.assertEqual(sc.actions, [action] * 120)
+        self.assertTrue(all(m.endswith("Holding") for m in sc.events))
+
+        sc.market["drift"] = 0.5
+        self.assertFalse(sc.holdLateCompletion(offer, bid, action, None))
+
+    def test_late_hold_ends_when_prices_are_gone(self):
+        import time
+        from basicswap.basicswap_util import ActionTypes
+
+        sc, offer, bid = self._late_client()
+        sc.data["late_drift"] = {bid.bid_id.hex(): 0.0}
+        action = ActionTypes.SEND_XMR_LOCK_RELEASE
+        sc.market["drift"] = None
+        self.assertTrue(sc.holdLateCompletion(offer, bid, action, None))
+        # Only a fresh price completes
+        self.assertTrue(sc.events[-1].endswith("Retrying"))
+
+        # Only stale until a fetch comes back without prices
+        sc.market["recent"] = False
+        self.assertTrue(sc.holdLateCompletion(offer, bid, action, None))
+        sc._last_price_fetch_done = int(time.time())
+        self.assertFalse(sc.holdLateCompletion(offer, bid, action, None))
+        # Where the lock is first seen an outage decides nothing
+        self.assertEqual(
+            sc.lateCompletionOutcome(offer, bid, sc.data, False)[0], "Retrying"
+        )
+
+    def test_late_lock(self):
+        from types import SimpleNamespace
+        from basicswap.basicswap_util import ActionTypes
+
+        sc, offer, bid = self._late_client()
+        key = bid.bid_id.hex()
+        ci_a = SimpleNamespace(
+            coin_type=lambda: Coins.PART, blocks_confirmed=2, ticker=lambda: "PART"
+        )
+        ci_b = SimpleNamespace(
+            coin_type=lambda: Coins.BTC,
+            blocks_confirmed=1,
+            ticker=lambda: "BTC",
+            watch_blocks_for_scripts=lambda: False,
+        )
+        sc.coin_clients = {Coins.PART: {"chain_height": 102}, Coins.BTC: {}}
+        seen = {"b": True}
+
+        def note():
+            sc.noteLateLock(offer, bid, ci_a, 100, ci_b, lambda: seen["b"], None)
+
+        # Seen inside the grace
+        sc.now += 15 * 60
+        note()
+        sc.coin_clients[Coins.PART]["chain_height"] = 103
+        note()
+        self.assertNotIn("late_drift", sc.data)
+
+        # Gone again, so late from here
+        seen["b"] = False
+        note()
+        self.assertEqual(sc.data["late_drift"], {key: 0.0})
+
+        # First seen at a good rate: final, a later move doesn't hold the release
+        seen["b"] = True
+        sc.market["drift"] = -2.0
+        note()
+        self.assertIsNone(sc.data["late_drift"][key])
+        sc.market["drift"] = 10.0
+        self.assertFalse(
+            sc.holdLateCompletion(offer, bid, ActionTypes.SEND_XMR_LOCK_RELEASE, None)
+        )
+
+    def test_late_lock_found_only_once_mined(self):
+        from types import SimpleNamespace
+
+        sc, offer, bid = self._late_client()
+        ci_a = SimpleNamespace(
+            coin_type=lambda: Coins.PART, blocks_confirmed=2, ticker=lambda: "PART"
+        )
+        ci_b = SimpleNamespace(
+            coin_type=lambda: Coins.BCH,
+            blocks_confirmed=1,
+            ticker=lambda: "BCH",
+            watch_blocks_for_scripts=lambda: True,
+        )
+        sc.coin_clients = {
+            Coins.PART: {"chain_height": 103},
+            Coins.BCH: {"chain_height": 500},
+        }
+        sc.now += 15 * 60
+
+        def note():
+            sc.noteLateLock(offer, bid, ci_a, 100, ci_b, lambda: False, None)
+
+        note()
+        note()
+        self.assertNotIn("late_drift", sc.data)
+        sc.coin_clients[Coins.BCH]["chain_height"] = 501
+        note()
+        self.assertEqual(sc.data["late_drift"], {bid.bid_id.hex(): 0.0})
+
+    def test_offer_market_drift_follows_the_bid_direction(self):
+        from types import SimpleNamespace
+
+        sc = BasicSwap.__new__(BasicSwap)
+        sc.fp = None
+        sc._price_fetch_running = True
+        sc.getRateSources = lambda: [("source", "name", True)]
+        # PART doubled against BTC since the rate was agreed
+        sc.lookupFiatRates = lambda coins, **kwargs: {
+            Coins.PART: 2.0,
+            Coins.BTC: 100.0,
+        }
+        sc.ci = lambda coin: SimpleNamespace(COIN=lambda: 10**8)
+        offer = Offer(coin_from=int(Coins.PART), coin_to=int(Coins.BTC))
+        part, btc = 100 * 10**8, 1 * 10**8
+
+        offer.bid_reversed = False
+        self.assertAlmostEqual(
+            sc.offerMarketDrift(offer, Bid(amount=part, amount_to=btc)), 100.0
+        )
+        # A reverse bid's amounts are stored from the bidder's side
+        offer.bid_reversed = True
+        self.assertAlmostEqual(
+            sc.offerMarketDrift(offer, Bid(amount=btc, amount_to=part)), 100.0
+        )
 
     def test_compare_fee_rates(self):
         # compareFeeRates must accept every fee feeForVSize can produce
@@ -1338,6 +1522,48 @@ class Test(unittest.TestCase):
                 assert ci.verifySCLockSpendTx(
                     spend_tx, tx_lock_bytes, script_lock, dest, fee
                 ), (ci.coin_name(), dest.hex())
+
+    def test_lock_refund_spend_pays_every_swap_dest_a_coin_accepts(self):
+        hash20 = bytes(range(20))
+        hash32 = bytes(range(32))
+        dests = [hash20] + [
+            bytes(script)
+            for script in (
+                CScript([OP_DUP, OP_HASH160, hash20, OP_EQUALVERIFY, OP_CHECKSIG]),
+                CScript([OP_HASH160, hash20, OP_EQUAL]),
+                CScript([CScriptOp.encode_op_n(0), hash20]),
+                CScript([CScriptOp.encode_op_n(0), hash32]),
+            )
+        ]
+        fee = 1000
+        for cls in (BTCInterface, LTCInterface, PARTInterface):
+            settings = {"rpcport": 0, "rpcauth": "none"}
+            settings.update(REQUIRED_SETTINGS)
+            ci = cls(settings, "regtest")
+            ci._log = BSXLogger("test")
+            for dest in dests:
+                if not BasicSwap.isValidSwapDest(None, ci, dest):
+                    continue
+                Kal = ci.getPubkey(ci.getNewRandomKey())
+                Kaf = ci.getPubkey(ci.getNewRandomKey())
+                script_lock = XmrSwapInterface().genScriptLockTxScript(ci, Kal, Kaf)
+                tx_lock = ci.loadTx(
+                    ci.createSCLockTx(200000, script_lock), allow_witness=False
+                )
+                tx_lock.vin.append(CTxIn(COutPoint(1, 0)))
+                refund_bytes, script_refund, _ = ci.createSCLockRefundTx(
+                    tx_lock.serialize(), script_lock, Kal, Kaf, 2, 2, fee
+                )
+                spend_tx = ci.createSCLockRefundSpendTx(
+                    refund_bytes, script_refund, dest, fee
+                )
+                pays = dest
+                if ci.isValidAddressHash(dest):
+                    pays = bytes(ci.getScriptForPubkeyHash(dest))
+                assert bytes(ci.loadTx(spend_tx).vout[0].scriptPubKey) == pays, (
+                    ci.coin_name(),
+                    dest.hex(),
+                )
 
     def test_bch_dest_for_address_follows_the_address_type(self):
         bch_coin_settings = {"rpcport": 0, "rpcauth": "none"}
@@ -2280,6 +2506,22 @@ class Test(unittest.TestCase):
             [b"msg %02d" % n for n in range(50)],
         )
         self.assertEqual(data[50 * 8 + 4 :], b"prov")
+
+    def test_ws_closes_a_client_that_misses_a_ping(self):
+        handler, peer = self.queuedWsHandler(0)
+        handler.request.settimeout(0.2)
+        handler.server._pong_received_ = lambda h, msg: None
+        handler.read_next_message()
+        self.assertTrue(handler.keep_alive)
+        self.assertEqual(self.readWs(peer, 2)[0] & 0x0F, 0x9)
+        peer.sendall(bytes([0x8A, 0x80, 1, 2, 3, 4]))
+        handler.read_next_message()
+        self.assertTrue(handler.keep_alive)
+        handler.read_next_message()
+        self.assertTrue(handler.keep_alive)
+        self.assertEqual(self.readWs(peer, 2)[0] & 0x0F, 0x9)
+        handler.read_next_message()
+        self.assertFalse(handler.keep_alive)
 
     def test_ws_handshake_bad_request(self):
         # Anything that is not a websocket handshake (port scans, a client that
@@ -3671,7 +3913,7 @@ class Test(unittest.TestCase):
         sc._have_smsg_rpc = False
         sc.getMessageRoute = lambda *args, **kwargs: None
         sent_difficulty = []
-        sc.sendToNetworks = lambda *args: sent_difficulty.append(args[10])
+        sc.sendToNetworks = lambda *args, **kwargs: sent_difficulty.append(args[10])
 
         def difficulty_sent(pow_without_smsg: bool, networks: list, message_nets):
             sc._smsg_pow_without_smsg = pow_without_smsg
@@ -3851,6 +4093,180 @@ class Test(unittest.TestCase):
         assert smsgSendWorkAboveLimit(127, 0x1E80FFFF, 0x1EFFFFFF) is True
         assert smsgSendWorkAboveLimit(127, 0x1E81007E, 0x1EFFFFFF) is False
         assert smsgSendWorkAboveLimit(0, 0x1E800001, 0x1EFFFFFF) is False
+
+    def test_the_networks_an_offer_is_sent_on_are_recorded(self):
+        import sqlite3
+        import time
+        from types import SimpleNamespace
+        from unittest import mock
+        from basicswap.basicswap_util import MessageNetworks
+        from basicswap.db import Concepts
+        from basicswap.network.bsx_network import BSXNetwork
+        from basicswap.util.smsg import smsgEncrypt, smsgGetID
+
+        k_from, k_to = PrivateKey(), PrivateKey()
+        # Regtest's floor as a send compact, and 60 times the work: over the switch, under the limit
+        low, high = 0x1F0F0000, 0x1F004000
+
+        class Node(DBMethods, BSXNetwork):
+            logEvent = BasicSwap.logEvent
+            revokeOffer = BasicSwap.revokeOffer
+
+            def __init__(self, sqlite_file):
+                self.sqlite_file = sqlite_file
+                self.mxDB = threading.RLock()
+                self.log = BSXLogger("test")
+                self.chain = "regtest"
+                self.debug = False
+                self.delay_event = threading.Event()
+                self._smsg_send_event = threading.Event()
+                self._smsg_max_send_work = 127
+                self._smsg_pow_without_smsg = False
+                self._have_smsg_rpc = True
+                self.active_networks = [{"type": "smsg"}, {"type": "nostr"}]
+                self.known_portals = {}
+                self.num_smsg_messages_sent = 0
+                self.SMSG_SECONDS_IN_HOUR = 60 * 60
+                self.network_addr = "network_addr"
+                self.ws_server = None
+                self.now = int(time.time())
+                self.difficulty = low
+                self.imported = []
+
+            def getTime(self):
+                return self.now
+
+            def logD(self, category, msg):
+                pass
+
+            def logIDM(self, msg_id):
+                return msg_id.hex()
+
+            def getMessageRoute(self, *args, **kwargs):
+                return None
+
+            def headerSignedForAll(self, swap_type):
+                return False
+
+            def ci(self, coin_type):
+                return SimpleNamespace(
+                    signMessage=lambda addr, msg: base64.b64encode(b"sig").decode()
+                )
+
+            def getPrivkeyForAddress(self, cursor, addr):
+                return bytes.fromhex("03" * 32)
+
+            def getPubkeyForAddress(self, cursor, addr):
+                return PrivateKey(bytes.fromhex("04" * 32)).public_key.format()
+
+            def callrpc(self, method, params=[], wallet=None, timeout=10):
+                if method == "getblockchaininfo":
+                    return {"time": self.now}
+                if method == "smsggetdifficulty":
+                    return self.difficulty
+                if method == "smsgimport":
+                    self.imported.append(bytes.fromhex(params[0]))
+                    return {}
+                raise AssertionError(method)
+
+        nostr_sent = []
+
+        def fake_send_nostr(
+            self, network, addr_from, addr_to, payload, *args, **kwargs
+        ):
+            msg = smsgEncrypt(k_from.secret, k_to.public_key.format(), payload)
+            nostr_sent.append(smsgGetID(msg))
+            return smsgGetID(msg), msg
+
+        def fake_forward_nostr(self, network, smsg_msg, expire_at=None):
+            nostr_sent.append(smsgGetID(smsg_msg))
+            return smsgGetID(smsg_msg)
+
+        def post_offer() -> bytes:
+            cursor = node.openDB()
+            try:
+                offer_id = node.sendMessage(
+                    "addr_from",
+                    "network_addr",
+                    "00" * 20,
+                    3600,
+                    cursor,
+                    linked_type=Concepts.OFFER,
+                )
+                add_offer(offer_id, cursor)
+                return offer_id
+            finally:
+                node.closeDB(cursor)
+
+        def add_offer(offer_id: bytes, cursor) -> None:
+            node.add(
+                Offer(
+                    offer_id=offer_id,
+                    active_ind=1,
+                    addr_from="addr_from",
+                    time_valid=3600,
+                    expire_at=node.now + 3600,
+                    swap_type=1,
+                ),
+                cursor,
+            )
+
+        def query(sql: str) -> list:
+            cursor = node.openDB()
+            try:
+                return cursor.execute(sql).fetchall()
+            finally:
+                node.closeDB(cursor, commit=False)
+
+        def sent_on(offer_id: bytes) -> list:
+            cursor = node.openDB()
+            try:
+                return node.getSentOnNetworks(Concepts.OFFER, offer_id, cursor)
+            finally:
+                node.closeDB(cursor, commit=False)
+
+        def queued_nets() -> list:
+            return [r[0] for r in query("SELECT message_nets FROM smsg_send_queue")]
+
+        with (
+            tempfile.TemporaryDirectory() as tmp_dir,
+            mock.patch("basicswap.network.bsx_network.sendNostrMsg", fake_send_nostr),
+            mock.patch(
+                "basicswap.network.bsx_network.forwardNostrMsg", fake_forward_nostr
+            ),
+        ):
+            sqlite_file = os.path.join(tmp_dir, "sent_on.sqlite")
+            con = sqlite3.connect(sqlite_file)
+            create_db_(con, logging.getLogger())
+            con.close()
+            node = Node(sqlite_file)
+            assert node.smsgWorkAboveSwitch(high) and not node.smsgWorkAboveLimit(high)
+            assert not node.smsgWorkAboveSwitch(low)
+
+            # Posted while SMSG costs too much: it goes out on nostr alone
+            node.difficulty = high
+            offer_a = post_offer()
+            assert nostr_sent == [offer_a] and queued_nets() == []
+            assert sent_on(offer_a) == [MessageNetworks.NOSTR]
+
+            # Posted on both: nothing is recorded until the queue has sent it
+            node.difficulty = low
+            nostr_sent.clear()
+            offer_b = post_offer()
+            assert sent_on(offer_b) == [] and nostr_sent == []
+            node.processSmsgSendQueue()
+            assert [smsgGetID(m) for m in node.imported] == [offer_b]
+            assert nostr_sent == [offer_b] and queued_nets() == []
+            assert sent_on(offer_b) == [MessageNetworks.SMSG, MessageNetworks.NOSTR]
+
+            # A revoke is linked to its offer but isn't the offer: it records nothing, sent directly or from the queue
+            node.difficulty = high
+            node.revokeOffer(offer_a)
+            assert len(nostr_sent) == 2 and queued_nets() == ["smsg"]
+            node.processSmsgSendQueue()
+            assert len(node.imported) == 2 and queued_nets() == []
+            assert sent_on(offer_a) == [MessageNetworks.NOSTR]
+            assert len(query("SELECT 1 FROM message_network_links")) == 3
 
     def test_smsg_send_queue(self):
         import sqlite3
@@ -4510,10 +4926,20 @@ class Test(unittest.TestCase):
             log_name="bsx_test_other",
         )
 
-        # use_csv is the only coin_clients entry validateOfferLockValue reads
-        sc.coin_clients[Coins.BTC] = {"use_csv": True}
-        sc.coin_clients[Coins.XMR] = {"use_csv": True}
-        sc.coin_clients[Coins.PIVX] = {"use_csv": False}
+        from types import SimpleNamespace
+
+        for coin, use_csv, blocks_confirmed in (
+            (Coins.BTC, True, 3),
+            (Coins.XMR, True, 1),
+            (Coins.PIVX, False, 1),
+        ):
+            sc.coin_clients[coin] = {
+                "use_csv": use_csv,
+                "interface": SimpleNamespace(
+                    blocks_confirmed=blocks_confirmed,
+                    chainparams=lambda c=coin: chainparams[c],
+                ),
+            }
 
         seq_time = (
             SwapTypes.XMR_SWAP,
@@ -4546,6 +4972,17 @@ class Test(unittest.TestCase):
 
         for case in time_locks + block_locks:
             sc.validateOfferLockValue(*case)
+
+        min_lock = sc.getAdaptorSigMinLock(Coins.BTC, Coins.XMR)
+        self.assertGreater(min_lock, sc.min_sequence_lock_seconds)
+        sc.validateOfferLockValue(*seq_time, min_lock)
+        self.assertRaisesRegex(
+            ValueError,
+            "too short to lock both coins",
+            sc.validateOfferLockValue,
+            *seq_time,
+            min_lock - 1,
+        )
 
         out_of_range = [
             seq_time + (sc.min_sequence_lock_seconds - 1,),
@@ -4816,6 +5253,78 @@ class Test(unittest.TestCase):
         self.assertEqual(found["txid"], txid_hex)
         self.assertEqual(found["index"], 1)
         self.assertEqual(found["value"], amount)
+
+    def test_txout_info_raises_on_a_failed_read(self):
+        from basicswap.util import TemporaryError
+        from basicswap.wallet_backend import ElectrumBackend
+
+        ci = self.ci_btc()
+        txid = bytes.fromhex("cc" * 32)
+        headers = {
+            "aa" * 32: {"hash": "aa" * 32, "height": 101, "time": 1010},
+            "bb" * 32: {"hash": "bb" * 32, "height": 100, "time": 1000},
+        }
+        node = {"gettxout": None}
+
+        def rpc(method, params=None):
+            if method == "gettxout":
+                if isinstance(node["gettxout"], Exception):
+                    raise node["gettxout"]
+                return node["gettxout"]
+            if method == "getblockheader":
+                return headers[params[0]]
+            if method == "getblockhash":
+                return {100: "bb" * 32, 101: "aa" * 32}[params[0]]
+            if method == "getblockcount":
+                return 101
+            raise ValueError(f"Unexpected {method}")
+
+        ci.rpc = rpc
+        self.assertIsNone(ci.getTxOutInfo(txid, 0))
+        node["gettxout"] = {"confirmations": 0, "bestblock": "aa" * 32}
+        self.assertIsNone(ci.getTxOutInfo(txid, 0))
+        node["gettxout"] = {"confirmations": 2, "bestblock": "aa" * 32}
+        self.assertEqual(
+            ci.getTxOutInfo(txid, 0),
+            {
+                "block_hash": bytes.fromhex("bb" * 32),
+                "block_height": 100,
+                "block_time": 1000,
+            },
+        )
+        node["gettxout"] = {"confirmations": 1}
+        self.assertEqual(ci.getTxOutInfo(txid, 0)["block_height"], 101)
+        node["gettxout"] = ValueError(
+            "RPC server error: connection refused, method: gettxout"
+        )
+        with self.assertRaises(ValueError):
+            ci.getTxOutInfo(txid, 0)
+
+        ci._connection_type = "electrum"
+        with self.assertRaises(TemporaryError):
+            ci.getTxOutInfo(txid, 0)
+        server_error = []
+
+        class Server:
+            def call(self, method, params=None, timeout=10):
+                raise server_error[0]
+
+        backend = ElectrumBackend.__new__(ElectrumBackend)
+        backend._background_mode = False
+        backend._txid_fn = None
+        backend._server = Server()
+        ci.setBackend(backend)
+        server_error.append(
+            Exception(
+                "Electrum error: {'code': 2, 'message': 'daemon error: "
+                "No such mempool or blockchain transaction.'}"
+            )
+        )
+        self.assertIsNone(ci.getTxOutInfo(txid, 0))
+        server_error[0] = TemporaryError("Request timed out")
+        with self.assertRaises(TemporaryError):
+            ci.getTxOutInfo(txid, 0)
+        self.assertIsNone(backend.getTransaction(txid.hex()))
 
     def test_found_script_needs_the_agreed_amount(self):
         from basicswap.basicswap_util import TxTypes

@@ -40,6 +40,8 @@ class TestNostrLockRelease(unittest.TestCase):
         )
         self.swap = SimpleNamespace(al_lock_spend_tx_esig=b"stored release")
         self.node = Mock()
+        self.node.coinALockRemaining.side_effect = BasicSwap.coinALockRemaining.__get__(self.node)
+        self.node.holdLateCompletion.return_value = False
         self.node.canResendLockRelease.side_effect = (
             lambda *args: BasicSwap.canResendLockRelease(self.node, *args)
         )

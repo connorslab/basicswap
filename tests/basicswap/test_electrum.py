@@ -73,7 +73,6 @@ from basicswap.basicswap_util import (
 )
 from basicswap.chainparams import (
     Coins,
-    chainparams,
     getCoinIdFromName,
     coins_without_segwit,
     scriptless_coins,
@@ -84,6 +83,7 @@ from basicswap.wallet_manager import WalletManager
 from basicswap.contrib.test_framework.messages import CTransaction
 
 from tests.basicswap.util.common import (
+    getTickerFromCoinId,
     prepare_balance,
     stopDaemons,
     post_json_api,
@@ -129,7 +129,7 @@ def modify_config(cls, test_path, i):
             "check_progress_seconds": 2,
             "check_watched_seconds": 3,
             "check_expired_seconds": 60,
-            "check_events_seconds": 1,
+            "check_actions_seconds": 1,
             "check_xmr_swaps_seconds": 1,
             "min_delay_event": 1,
             "max_delay_event": 4,
@@ -285,14 +285,6 @@ def wait_for_offer(
 
 def is_reverse_bid(coin_from: Coins, coin_to: Coins):
     return True if coin_from in scriptless_coins + coins_without_segwit else False
-
-
-def getTickerFromCoinId(coin_id: Coins) -> str:
-    if coin_id in chainparams:
-        return chainparams[coin_id]["ticker"]
-    if isinstance(coin_id, Coins):
-        return coin_id.name
-    raise ValueError(f"TODO: getTickerFromCoinId {coin_id}")
 
 
 def get_locked_utxos(node_id: int) -> dict:
