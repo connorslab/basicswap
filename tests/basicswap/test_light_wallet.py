@@ -884,3 +884,33 @@ def test_direct_index_disabled_with_tor(wallet):
     ci._sc.use_tor_proxy = True
     with pytest.raises(TemporaryError, match="direct connection"):
         ci.getChainHeight()
+
+
+def test_light_wallet_shares_the_internal_unlock(wallet):
+    from basicswap.basicswap import BasicSwap
+
+    client = Mock()
+    coin = wallet.ci.coin_type()
+    client.activeCoins.return_value = (Coins.PART, coin, Coins.BTC)
+    client.coin_clients = {
+        coin: {"connection_type": "light"},
+        Coins.BTC: {"connection_type": "electrum"},
+    }
+    assert BasicSwap.getListOfWalletCoins(client) == [Coins.PART, Coins.BTC]
+    client.coin_clients[coin]["connection_type"] = "rpc"
+    assert BasicSwap.getListOfWalletCoins(client) == [Coins.PART, coin, Coins.BTC]
+
+
+def test_light_wallet_swap_selectors(wallet):
+    from basicswap.ui.util import listAvailableCoins, listAvailableCoinsWithBalances
+
+    coin = wallet.ci.coin_type()
+    client = Mock()
+    client.coin_clients = {
+        coin: {"connection_type": "light"},
+        Coins.PART: {"connection_type": "rpc"},
+    }
+    client.getCachedWalletsInfo.return_value = {coin: {"balance": "1.25"}}
+    for selector in (listAvailableCoins, listAvailableCoinsWithBalances):
+        for side in selector(client, split_from=True):
+            assert [row[0] for row in side] == [int(coin)]

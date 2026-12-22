@@ -912,7 +912,7 @@ def listAvailableCoins(swap_client, with_variants=True, split_from=False):
     for k, v in swap_client.coin_clients.items():
         if k not in chainparams or k in INTERNAL_WALLET_COINS:
             continue
-        if v["connection_type"] in ("rpc", "electrum", "web3"):
+        if v["connection_type"] in ("rpc", "electrum", "web3", "light"):
             coins.append((int(k), getCoinName(k)))
             if split_from:
                 coins_from.append(coins[-1])
@@ -939,7 +939,7 @@ def listAvailableCoinsWithBalances(swap_client, with_variants=True, split_from=F
     for k, v in swap_client.coin_clients.items():
         if k not in chainparams or k in INTERNAL_WALLET_COINS:
             continue
-        if v["connection_type"] in ("rpc", "electrum", "web3"):
+        if v["connection_type"] in ("rpc", "electrum", "web3", "light"):
 
             balance = "0.0"
             if k in wallets:

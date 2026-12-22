@@ -177,7 +177,7 @@ def js_walletbalances(self, url_split, post_string, is_json) -> bytes:
         for k, v in swap_client.coin_clients.items():
             if k not in chainparams or k in INTERNAL_WALLET_COINS:
                 continue
-            if v["connection_type"] in ("rpc", "electrum", "web3"):
+            if v["connection_type"] in ("rpc", "electrum", "web3", "light"):
 
                 have_data = False
                 updating = False

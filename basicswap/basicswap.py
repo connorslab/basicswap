@@ -2270,9 +2270,12 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
     def getListOfWalletCoins(self):
         # Always unlock Particl first
-        coins_list = [
-            Coins.PART,
-        ] + [c for c in self.activeCoins() if c != Coins.PART]
+        # Light wallets derive their keys on demand from the Particl wallet.
+        # They have no separate wallet password or wallet RPC to unlock.
+        coins_list = [Coins.PART] + [
+            c for c in self.activeCoins()
+            if c != Coins.PART and self.coin_clients[c].get("connection_type") != "light"
+        ]
         if Coins.LTC in coins_list:
             if self.coin_clients[Coins.LTC].get("connection_type") != "electrum":
                 coins_list.insert(coins_list.index(Coins.LTC) + 1, Coins.LTC_MWEB)
@@ -2363,7 +2366,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             self._initializeElectrumWallets()
 
             for c in self.activeCoins():
-                if self.coin_clients[c].get("connection_type") == "electrum":
+                if self.coin_clients[c].get("connection_type") in ("electrum", "light"):
                     self.checkWalletSeed(c)
 
             for c in self.activeCoins():
@@ -19040,7 +19043,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
         settings_cc = self.settings["chainclients"][coin_name]
 
-        if settings_cc["connection_type"] not in ("rpc", "electrum"):
+        if settings_cc["connection_type"] not in ("rpc", "electrum", "light"):
             raise ValueError("Already disabled.")
 
         disableCoinSettings(settings_cc)
@@ -19799,7 +19802,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             for c, v in self.coin_clients.items():
                 if c in (Coins.PART_ANON, Coins.PART_BLIND):  # exclude duplicates
                     continue
-                if self.coin_clients[c]["connection_type"] in ("rpc", "electrum"):
+                if self.coin_clients[c]["connection_type"] in ("rpc", "electrum", "light"):
                     rv_heights.append((c, v["last_height_checked"]))
                 for o in v["watched_outputs"]:
                     rv.append((c, o.bid_id, o.txid_hex, o.vout, o.tx_type))
