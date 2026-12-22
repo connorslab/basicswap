@@ -4,7 +4,7 @@
 import sqlite3
 from dataclasses import replace
 from importlib import import_module
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -958,3 +958,25 @@ def test_light_dashboard_uses_only_recent_unlocked_balances():
     client._is_locked = False
     info["lastupdated"] = 35
     assert BasicSwap.getWalletsInfo(client)[Coins.BCH]["balance_pending"]
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_wallet_grid_keeps_xbt_first(loaded):
+    from basicswap.ui.page_wallet import page_wallets
+
+    handler = Mock()
+    client = handler.server.swap_client
+    client.activeCoins.return_value = [Coins.DOGE, Coins.PART, Coins.BTC, Coins.BTCB2]
+    client._updating_wallets_info = {}
+    client.coin_clients = {
+        coin: {"connection_type": "light"} for coin in client.activeCoins()
+    }
+    client.getCachedWalletsInfo.return_value = (
+        {Coins.BTCB2: {"balance": "0.00"}} if loaded else {}
+    )
+    client.ci.side_effect = lambda c: Mock(coin_type=lambda: c)
+    with patch("basicswap.ui.page_wallet.format_wallet_data") as fmt:
+        fmt.side_effect = lambda sc, ci, w: {"cid": str(int(ci.coin_type()))}
+        page_wallets(handler, [], b"")
+    cards = handler.render_template.call_args.args[1]["wallets"]
+    assert [int(w["cid"]) for w in cards] == [Coins.BTCB2, Coins.BTC, Coins.DOGE]

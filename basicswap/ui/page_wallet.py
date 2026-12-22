@@ -247,7 +247,9 @@ def page_wallets(self, url_split, post_string):
     wallets = swap_client.getCachedWalletsInfo()
 
     wallets_formatted = []
-    for coin in sorted(swap_client.activeCoins()):
+    for coin in sorted(
+        swap_client.activeCoins(), key=lambda c: (c != Coins.BTCB2, int(c))
+    ):
         if coin in INTERNAL_WALLET_COINS:
             continue
         data = wallets.get(coin, {})
