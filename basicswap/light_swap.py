@@ -93,6 +93,8 @@ class LightSwap:
         raise ValueError("Insufficient confirmed funds")
 
     def _sources(self):
+        if self._sc.use_tor_proxy or self._sc.settings.get("use_tor"):
+            raise TemporaryError("Public light wallets require a direct connection")
         return verification_sources(self.coin_type())
 
     def getdustlimit(self):

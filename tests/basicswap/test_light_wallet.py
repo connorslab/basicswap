@@ -866,3 +866,21 @@ def test_indexed_history(wallet):
     assert total == 1 and rows[0]["category"] == "receive"
     assert rows[0]["amount"] == 0.5 and rows[0]["confirmations"] == 7
     db.close()
+
+
+def test_index_batch_requires_complete_results():
+    source = PublicElectrum(Coins.BCH)
+    source._peer = Mock()
+    source._peer.call_batch.return_value = [[], [], [], []]
+    assert source.activities([b"x", b"y"]) == [(False, []), (False, [])]
+    for incomplete in ([[], []], [[], [], None, []], [[], [], [], None]):
+        source._peer.call_batch.return_value = incomplete
+        with pytest.raises(TemporaryError):
+            source.activities([b"x", b"y"])
+
+
+def test_direct_index_disabled_with_tor(wallet):
+    ci = light_interface(wallet)
+    ci._sc.use_tor_proxy = True
+    with pytest.raises(TemporaryError, match="direct connection"):
+        ci.getChainHeight()

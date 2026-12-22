@@ -510,12 +510,22 @@ class LocalWallet:
                 raise ValueError("Invalid last address index")
             end = last + gap
             i = 0
+            batch = []
             while i <= end:
                 if i > max_index:
                     raise ValueError("Wallet discovery limit reached")
                 path = Path(branch, i)
                 script = self.script(path)
-                used, rows = source.activity(self.address(path), script)
+                if hasattr(type(source), "activities"):
+                    if not batch:
+                        stop = min(end + 1, max_index + 1, i + 10)
+                        scripts = [self.script(Path(branch, j)) for j in range(i, stop)]
+                        batch = source.activities(scripts)
+                        if len(batch) != len(scripts):
+                            raise TemporaryError("Incomplete address scan")
+                    used, rows = batch.pop(0)
+                else:
+                    used, rows = source.activity(self.address(path), script)
                 if rows and not used:
                     raise ValueError("Incomplete wallet history")
                 if used:

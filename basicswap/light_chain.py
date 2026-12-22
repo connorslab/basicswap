@@ -132,6 +132,27 @@ class PublicElectrum:
         key = hashlib.sha256(script).digest()[::-1].hex()
         history = self._peer.call("blockchain.scripthash.get_history", [key])
         rows = self._peer.call("blockchain.scripthash.listunspent", [key])
+        return self._outputs(history, rows)
+
+    def activities(self, scripts):
+        requests = []
+        for script in scripts:
+            key = hashlib.sha256(script).digest()[::-1].hex()
+            requests.extend(
+                [
+                    ("blockchain.scripthash.get_history", [key]),
+                    ("blockchain.scripthash.listunspent", [key]),
+                ]
+            )
+        answers = self._peer.call_batch(requests)
+        if len(answers) != len(requests):
+            raise TemporaryError("Incomplete Electrum batch")
+        return [
+            self._outputs(answers[i], answers[i + 1]) for i in range(0, len(answers), 2)
+        ]
+
+    @staticmethod
+    def _outputs(history, rows):
         if not isinstance(history, list) or not isinstance(rows, list):
             raise TemporaryError("Incomplete Electrum history")
         known = {

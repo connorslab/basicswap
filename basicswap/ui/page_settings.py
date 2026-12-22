@@ -73,6 +73,10 @@ def page_settings(self, url_split, post_string):
     if rpc_root:
         from basicswap.light_rpc import rpc_file, save_rpc
         from basicswap.light_chain import GENESIS
+        light_symbols = {
+            symbol for symbol in GENESIS
+            if swap_client.coin_clients.get(Coins[symbol], {}).get("connection_type") == "light"
+        }
     light_selected = None
     active_tab = "coins"
     swap_wallets_prune = None
@@ -81,7 +85,7 @@ def page_settings(self, url_split, post_string):
         try:
             if have_data_entry(form_data, "light_node"):
                 ticker = get_data_entry(form_data, "light_node")
-                if not rpc_root or ticker not in GENESIS:
+                if not rpc_root or ticker not in light_symbols:
                     raise ValueError("Unknown light wallet")
                 light_selected = ticker
                 if have_data_entry(form_data, "remove_node"):
@@ -795,7 +799,7 @@ def page_settings(self, url_split, post_string):
             "light_selected": light_selected,
             "light_nodes": {
                 symbol: rpc_file(Coins[symbol], rpc_root).is_file()
-                for symbol in sorted(GENESIS)
+                for symbol in sorted(light_symbols)
             } if rpc_root else {},
             "general_settings": general_settings,
             "chart_settings": chart_settings,

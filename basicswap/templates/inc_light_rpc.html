@@ -1,7 +1,7 @@
 <details class="mb-6 bg-coolGray-100 dark:bg-gray-500 rounded-xl text-gray-900 dark:text-white" id="light-node-settings"{% if light_selected %} open{% endif %}>
  <summary class="px-6 py-4 cursor-pointer font-semibold">Backup RPC nodes</summary>
  <div class="px-6 pb-6">
-  <p class="text-sm text-gray-700 dark:text-gray-300 mb-4">Add a node to verify payments if a second public server is unavailable. DCR and NMC currently need one. Address history still uses a public indexer. Signing stays local.</p>
+  <p class="text-sm text-gray-700 dark:text-gray-300 mb-4">Add a node to verify payments if a second public server is unavailable. Address history still uses a public indexer. Signing stays local.</p>
   {% for symbol, configured in light_nodes.items() %}
   <details class="border-t border-gray-200 dark:border-gray-600"{% if symbol == light_selected %} open{% endif %}>
    <summary class="py-3 cursor-pointer font-medium">{{ symbol }} <span class="text-sm font-normal ml-2 text-gray-600 dark:text-gray-300">{{ 'Backup configured' if configured else 'No backup' }}</span></summary>
