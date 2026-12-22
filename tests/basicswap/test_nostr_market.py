@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from basicswap.basicswap_util import BidStates, TxTypes
 from basicswap.chainparams import Coins
@@ -139,6 +139,47 @@ class TestMarketReports(unittest.TestCase):
                 self.assertNotIn("xbt_reference", json.loads(fresh[0]["content"]))
                 for e in fresh[1:]:
                     self.assertEqual(json.loads(e["content"])["xbt_reference"],ref)
+
+    def test_arc_redemption_saves_xbt_reference(self):
+        from basicswap.protocols import evm_xmr_swap_1 as protocol
+
+        lock = SimpleNamespace(txid=b"l" * 32, vout=2, spend_txid=None)
+        bid = SimpleNamespace(
+            bid_id=b"b" * 28, offer_id=b"o" * 28, xmr_b_lock_tx=lock, setState=Mock()
+        )
+        swap = SimpleNamespace(xmr_pkbs=b"", b_lock_tx_id=lock.txid)
+        client = Mock()
+        client.getXmrBidFromSession.return_value = bid, swap
+        coin = Mock()
+        coin.coin_type.return_value = Coins.BTCB2
+        spend = b"s" * 32
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE transactions(bid_id,tx_type,txid,vout,spend_txid)")
+
+            def save(bid_id, saved, cursor, evm_swap, **kwargs):
+                tx = saved.xmr_b_lock_tx
+                cursor.execute(
+                    "INSERT INTO transactions VALUES (?,?,?,?,?)",
+                    (bid_id, int(TxTypes.XMR_SWAP_B_LOCK), tx.txid, tx.vout, tx.spend_txid),
+                )
+
+            client.saveBidInSession.side_effect = save
+            with patch.multiple(
+                protocol,
+                _evmLock=Mock(return_value=(None, "CLAIMED", None)),
+                _xmrInterface=Mock(return_value=coin),
+                _revealedKey=Mock(),
+                evmAmountsForBid=Mock(return_value=(0, 1)),
+                _xmrLockSpendable=Mock(return_value=True),
+                _sweepJointAddress=Mock(return_value=spend),
+            ):
+                protocol.redeemXmrForEvm(client, bid.bid_id, db)
+            for side in ("buy", "sell"):
+                fill = SimpleNamespace(quote="USDC_ARC", maker_side=side)
+                self.assertEqual(
+                    market.xbt_reference(db, bid.bid_id, fill),
+                    {"txid": lock.txid.hex(), "vout": lock.vout, "spend": spend.hex()},
+                )
 
     def test_xbt_reference_uses_correct_chain_and_output(self):
         db = sqlite3.connect(":memory:")

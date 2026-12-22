@@ -1796,6 +1796,10 @@ def redeemXmrForEvm(self, bid_id: bytes, cursor) -> None:
     spend_txid = _sweepJointAddress(
         self, ci_xmr, bid, evm_swap, xmr_pico, TxTypes.XMR_SWAP_B_LOCK_SPEND, cursor
     )
+    # A UTXO sweep returns the spend ID without creating a separate spend row.
+    # Keep it on the lock for opted-in XBT transaction references.
+    if ci_xmr.coin_type() == Coins.BTCB2 and bid.xmr_b_lock_tx is not None:
+        bid.xmr_b_lock_tx.spend_txid = spend_txid
     bid.setState(BidStates.XMR_SWAP_NOSCRIPT_TX_REDEEMED)
     self.saveBidInSession(bid.bid_id, bid, cursor, evm_swap, save_in_progress=offer)
     self.log.info(
