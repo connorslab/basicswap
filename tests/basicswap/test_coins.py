@@ -113,12 +113,6 @@ class Test(TestFunctions):
 
     test_coin_a = getCoinIdFromName(os.getenv("TEST_COIN_A", "bitcoin"), True)
     test_coin_b = getCoinIdFromName(os.getenv("TEST_COIN_B", "monero"), True)
-    # Let the Monero wallet scan and fund its lock before the BTCB2 regtest refund.
-    follower_refund_args = (
-        {"lock_value": 32}
-        if {test_coin_a, test_coin_b} == {Coins.BTCB2, Coins.XMR}
-        else {}
-    )
 
     def isEvmPair(self) -> bool:
         return bool({self.test_coin_a, self.test_coin_b} & set(evm_contract_coins))
@@ -441,9 +435,7 @@ class Test(TestFunctions):
         )
         if self.isEvmPair():
             return self.do_test_evm_claim_after_timeout1()
-        self.do_test_03_follower_recover_a_lock_tx(
-            self.test_coin_a, self.test_coin_b, **self.follower_refund_args
-        )
+        self.do_test_03_follower_recover_a_lock_tx(self.test_coin_a, self.test_coin_b)
 
     def test_04_follower_recover_b_lock_tx(self):
         prepare_balance(
@@ -456,9 +448,7 @@ class Test(TestFunctions):
         )
         if self.isEvmPair():
             return self.do_test_evm_follower_recovers_after_refund()
-        self.do_test_04_follower_recover_b_lock_tx(
-            self.test_coin_a, self.test_coin_b, **self.follower_refund_args
-        )
+        self.do_test_04_follower_recover_b_lock_tx(self.test_coin_a, self.test_coin_b)
 
     def test_set_destination(self):
         self.requireAdaptorPair()

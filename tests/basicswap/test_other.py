@@ -283,7 +283,7 @@ class Test(unittest.TestCase):
 
         ci.rpc = bitcoin_rpc
         with self.assertRaisesRegex(
-            ValueError, "Unexpected Bitcoin Blake2b deployment"
+            ValueError, "Missing Bitcoin Blake2b deployment height"
         ):
             ci.publishTx(b"")
 
@@ -4178,7 +4178,9 @@ class Test(unittest.TestCase):
             nostr_sent.append(smsgGetID(msg))
             return smsgGetID(msg), msg
 
-        def fake_forward_nostr(self, network, smsg_msg, expire_at=None):
+        def fake_forward_nostr(
+            self, network, smsg_msg, expire_at=None, process_on_ack=False
+        ):
             nostr_sent.append(smsgGetID(smsg_msg))
             return smsgGetID(smsg_msg)
 
@@ -4900,6 +4902,26 @@ class Test(unittest.TestCase):
             self.assertRaises(
                 ValueError, sc.validateSwapType, case[0], case[1], case[2]
             )
+
+        # The fork reserves Particl for offline signing. Every public XBT
+        # market follows the normal adaptor or EVM path in both directions.
+        from basicswap.network.nostr.market import MARKETS
+
+        for coin in MARKETS:
+            if coin == Coins.BTCB2:
+                continue
+            protocol = (
+                SwapTypes.EVM_XMR_SWAP
+                if coin in sc.evm_contract_coins
+                else SwapTypes.XMR_SWAP
+            )
+            sc.validateSwapType(coin, Coins.BTCB2, protocol)
+            sc.validateSwapType(Coins.BTCB2, coin, protocol)
+        for coin in (Coins.PART, Coins.PART_BLIND, Coins.PART_ANON, Coins.LTC_MWEB):
+            with self.assertRaises(ValueError):
+                sc.validateSwapType(coin, Coins.BTCB2, SwapTypes.XMR_SWAP)
+            with self.assertRaises(ValueError):
+                sc.validateSwapType(Coins.BTCB2, coin, SwapTypes.XMR_SWAP)
 
         sc.settings["strict_swap_type"] = False
         for case in should_pass:

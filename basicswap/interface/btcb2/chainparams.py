@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+# Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
@@ -22,10 +23,11 @@ params = {
     "blocks_target": 60 * 10,
     "decimal_places": 8,
     "has_segwit": True,
-    "mainnet": {**bitcoin["mainnet"], "rpcport": 29332},
+    "mainnet": {**bitcoin["mainnet"], "rpcport": 29332, "fork_height": FORK_HEIGHT},
     "testnet": {
         **bitcoin["testnet"],
         "rpcport": 29333,
+        "fork_height": 150308,
         "name": "testnet4",
         "chain_arg": "testnet4",
         "genesis_hash": "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043",

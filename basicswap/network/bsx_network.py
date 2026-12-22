@@ -974,7 +974,8 @@ class BSXNetwork:
                         network,
                         smsg_msg,
                         expire_at=expire_at,
-                        process_on_ack=payload_hex[:2] == f"{MessageTypes.OFFER_REVOKE:02x}",
+                        process_on_ack=payload_hex is not None
+                        and payload_hex[:2] == f"{MessageTypes.OFFER_REVOKE:02x}",
                     )
                 else:
                     net_message_id, smsg_msg = sendNostrMsg(

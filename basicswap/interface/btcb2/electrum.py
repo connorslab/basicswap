@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+# Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
@@ -19,7 +20,7 @@ from basicswap.interface.btcb2.headers import BTCB2HeaderNet
 from basicswap.util import TemporaryError
 
 
-def electrum_network(chain, clearnet_servers, onion_servers=None, use_tor=False) -> str:
+def electrum_network(chain, clearnet_servers, onion_servers=None, use_tor=False) -> None:
     clearnet = ElectrumServer._parse_servers(clearnet_servers)
     onion = ElectrumServer._parse_servers(onion_servers)
     if not use_tor and any(s["host"].lower().endswith(".onion") for s in clearnet):
@@ -27,11 +28,11 @@ def electrum_network(chain, clearnet_servers, onion_servers=None, use_tor=False)
     if chain == "mainnet":
         if onion and not (use_tor or clearnet):
             raise ValueError("An onion-only Electrum server list requires Tor")
-        return "bitcoinblake2b"
+        return
     if chain == "regtest":
         if not (clearnet or (use_tor and onion)):
             raise ValueError("BTCB2 Electrum requires an explicit regtest server")
-        return "bitcoinblake2b-regtest"
+        return
     raise ValueError(f"BTCB2 Electrum does not support {chain}")
 
 
@@ -66,7 +67,7 @@ class BTCB2ElectrumTip:
                 not fresh
                 and poll_ok
                 and peer == last_tip[0]
-                and time.time() - last_update < backend._height_cache_ttl
+                and time.time() - last_update < backend._height_poll_interval
             ):
                 return last_tip
             try:
@@ -118,15 +119,14 @@ class BTCB2ElectrumConnection(ElectrumConnection):
         if not (1, 4) <= tuple(map(int, parts)) <= (1, 8, 0):
             raise ValueError("Unsupported BTCB2 Electrum protocol")
 
-        network = "mainnet" if self._coin_name == "bitcoinblake2b" else "regtest"
-        net = BTCB2HeaderNet(network)
+        net = BTCB2HeaderNet(self._network)
         genesis = bytes.fromhex(self.call("blockchain.block.header", [0]))
         if hash_header(net.decode_header(genesis, 0)) != net.GENESIS:
             raise ValueError("Wrong BTCB2 Electrum network")
         raw = bytes.fromhex(self.call("blockchain.block.header", [net.activation]))
         # The mainnet decoder pins this header to the fork checkpoint.
         header = net.decode_header(raw, net.activation)
-        if network == "regtest" and (
+        if self._network == "regtest" and (
             header["prev_block_hash"] != net.GENESIS
             or header["bits"] != Blockchain.target_to_bits(net.FIRST_TARGET)
             or int(hash_header(header), 16) > net.FIRST_TARGET

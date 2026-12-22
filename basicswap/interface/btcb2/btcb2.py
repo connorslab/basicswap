@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+# Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
@@ -17,13 +18,23 @@ from basicswap.interface.electrum_blockchain import (
     serialize_header,
 )
 from basicswap.interface.btcb2.chainparams import FORK_HEIGHT, BTCB2_FORK_HASH
+from basicswap.interface.btcb2.electrum import BTCB2ElectrumConnection, electrum_network
 from basicswap.interface.btcb2.headers import BTCB2HeaderNet, tagged_hash
 from basicswap.interface.btcb2.wallet import mature_reward
 from basicswap.util import TemporaryError, ensure
 
 
 class BTCB2Interface(BTCInterface):
-    swap_sighash_type = 0x21  # ALL | UNIFIED
+    sighash_type = 0x21  # ALL | UNIFIED
+    electrum_connection_class = BTCB2ElectrumConnection
+
+    @staticmethod
+    def supportsElectrum(chain: str) -> bool:
+        return chain in ("mainnet", "regtest")
+
+    @staticmethod
+    def validateElectrumSettings(chain, clearnet, onion, use_tor) -> None:
+        electrum_network(chain, clearnet, onion, use_tor)
 
     @staticmethod
     def coin_type():
@@ -217,10 +228,10 @@ class BTCB2Interface(BTCInterface):
         info = rpc("getdeploymentinfo")
         deployment = info.get("blake2b", {})
         activation = deployment.get("height")
-        expected = {"mainnet": FORK_HEIGHT, "testnet": 150308}.get(self._network)
+        ensure(type(activation) is int, "Missing Bitcoin Blake2b deployment height")
+        expected = self.chainparams_network().get("fork_height")
         if expected is not None:
             ensure(activation == expected, "Unexpected Bitcoin Blake2b deployment")
-        ensure(type(activation) is int, "Missing Bitcoin Blake2b deployment height")
         if self._network != "mainnet":
             genesis = self.chainparams_network()["genesis_hash"]
             ensure(
@@ -327,7 +338,7 @@ class BTCB2Interface(BTCInterface):
             "UnifiedSighash",
             b"".join(
                 (
-                    bytes((0, self.swap_sighash_type)),
+                    bytes((0, self.sighash_type)),
                     pack("<iIB", tx.nVersion, tx.nLockTime, 0),
                     sha256(b"".join(vin.prevout.serialize() for vin in tx.vin)),
                     sha256(b"".join(pack("<q", value) for value in values)),

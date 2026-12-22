@@ -13,7 +13,6 @@ import os
 import stat
 import subprocess
 import threading
-from binascii import unhexlify
 from hashlib import sha256
 from pathlib import Path
 
@@ -215,7 +214,7 @@ class HeaderNet:
         expected = self.offset(start + response["count"]) - self.offset(start)
         if len(raw) != 2 * expected:
             raise RequestCorrupted("inconsistent chunk hex and count")
-        return list(self.split_headers(unhexlify(raw), start))
+        return list(self.split_headers(bytes.fromhex(raw), start))
 
     def expected_target(self, height: int, epoch_target: int) -> int:
         return epoch_target
@@ -509,12 +508,12 @@ class Blockchain:
         start_height = index * CHUNK_SIZE
         # Only a full chunk ends at the checkpoint hash that authenticates it
         if index < len(self.checkpoints):
-            expected = self.net.offset(start_height + CHUNK_SIZE) - self.net.offset(
-                start_height
-            )
+            start_offset = self.net.offset(start_height)
+            expected = self.net.offset(start_height + CHUNK_SIZE) - start_offset
             if len(data) != expected:
+                num = self.net.height_at_offset(start_offset + len(data)) - start_height
                 raise InvalidHeader(
-                    f"checkpoint chunk {index} must contain {CHUNK_SIZE} headers"
+                    f"checkpoint chunk {index} has {num} headers, not {CHUNK_SIZE}"
                 )
         prev_hash = self.get_hash(start_height - 1)
         target = self.get_target(index - 1)

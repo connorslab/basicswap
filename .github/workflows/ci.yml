@@ -133,7 +133,6 @@ jobs:
         fi
         if [ "$BTCB2_CHANGED" = "true" ]; then
           add_entry test_btcb2 bitcoinblake2b
-          add_entry test_btcb2_xmr bitcoinblake2b bitcoinblake2b monero
         fi
         if [ "$BCH_CHANGED" = "true" ]; then
           add_entry test_bch bitcoincash

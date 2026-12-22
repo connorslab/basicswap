@@ -176,6 +176,7 @@ class ElectrumBackend(WalletBackend):
     ):
         from basicswap.interface.electrumx import ElectrumServer
         from basicswap.chainparams import Coins, chainparams
+        from basicswap.interface.base import getElectrumInterface
 
         self._coin_type = coin_type
         self._log = log
@@ -184,17 +185,18 @@ class ElectrumBackend(WalletBackend):
         coin_params = chainparams[coin_type]
         self._network_params = coin_params[chain]
         coin_name = coin_params["name"]
+        interface = getElectrumInterface(coin_type)
+        interface.validateElectrumSettings(
+            chain,
+            clearnet_servers,
+            onion_servers,
+            proxy_host is not None and proxy_port is not None,
+        )
 
         if coin_type == Coins.BTCB2:
-            from .interface.btcb2.electrum import BTCB2ElectrumTip, electrum_network
+            from .interface.btcb2.electrum import BTCB2ElectrumTip
 
             self.header_tip = BTCB2ElectrumTip(self)
-            coin_name = electrum_network(
-                chain,
-                clearnet_servers,
-                onion_servers,
-                proxy_host is not None and proxy_port is not None,
-            )
 
         self._host = "localhost"
         self._port = 50002
@@ -202,6 +204,8 @@ class ElectrumBackend(WalletBackend):
 
         self._server = ElectrumServer(
             coin_name,
+            connection_class=interface.electrum_connection_class,
+            network=chain,
             clearnet_servers=clearnet_servers,
             onion_servers=onion_servers,
             log=log,

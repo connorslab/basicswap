@@ -1751,7 +1751,7 @@ class TestElectrumBackendTxid(unittest.TestCase):
 
     def test_btcb2_wallet_signing_uses_every_prevout(self):
         from basicswap.interface.btcb2.btcb2 import BTCB2Interface
-        from basicswap.contrib.test_framework.messages import COutPoint, CTxIn
+        from basicswap.contrib.test_framework.messages import COutPoint, CTxIn, CTxOut
 
         ci = BTCB2Interface(self.settings, "regtest")
         key = bytes.fromhex("01" * 32)
@@ -1774,22 +1774,51 @@ class TestElectrumBackendTxid(unittest.TestCase):
         tx.vin[1].prevout.hash = 3
         ci._pending_utxos_map[ci._getTxInputsKey(tx)] = [inputs[0], inputs[2]]
         tx.vin[1].prevout.hash = 2
-        outputs = {
-            txids[0]: {
-                "vout": [{"value": 0.00005, "scriptPubKey": {"address": address}}]
-            },
-            txids[1]: {"vout": []},
-        }
-        backend.getTransactionBatch.return_value = outputs
-        with self.assertRaisesRegex(ValueError, "Missing wallet input"):
+        script = ci.getDestForAddress(address)
+        prev = self.tx2
+        prev.vout = [CTxOut(5000, script)]
+        outputs = {txids[0]: prev.serialize().hex()}
+        prev.vout = []
+        outputs[txids[1]] = prev.serialize().hex()
+        backend.getTransactionBatchRaw.return_value = outputs
+        with self.assertRaisesRegex(ValueError, "has no output 0"):
             ci.signTxWithWallet(tx.serialize())
-        outputs[txids[1]]["vout"].append(
-            {"value": 0.00000029, "scriptPubKey": {"address": address}}
-        )
+        prev.vout = [CTxOut(29, script)]
+        outputs[txids[1]] = prev.serialize().hex()
         signed = ci.signTxWithWallet(tx.serialize())
         self.assertEqual(len(ci.loadTx(signed).wit.vtxinwit), 2)
         ci._pending_utxos_map[ci._getTxInputsKey(tx)] = inputs[:2]
         self.assertEqual(signed, ci.signTxWithWallet(tx.serialize()))
+
+    def test_btcb2_tip_cache_and_reverification(self):
+        from basicswap.interface.btcb2.wallet import XBTElectrumBackend
+        from basicswap.util import TemporaryError
+
+        backend = XBTElectrumBackend(
+            Coins.BTCB2, StubLog(), ["localhost:50002:s"], wallet=Mock()
+        )
+        peer = "localhost:50002:s"
+        with (
+            patch.object(backend.getServer(), "primary_key", return_value=peer),
+            patch.object(backend, "_call") as poll,
+            patch("basicswap.interface.btcb2.electrum.time.time") as clock,
+        ):
+            clock.return_value = 1000
+            poll.return_value = {"height": 101, "hex": "ab"}
+            self.assertEqual(backend.getBlockHeight(), 101)
+            self.assertEqual(backend.getBlockHeight(), 101)
+            poll.assert_called_once_with("blockchain.headers.subscribe", [])
+            self.assertFalse(backend.getSyncStatus()["synced"])
+
+            clock.return_value += backend._height_poll_interval
+            poll.return_value = {"height": 102, "hex": "cd"}
+            self.assertEqual(backend.getBlockHeight(), 102)
+            poll.return_value = {}
+            with self.assertRaises(TemporaryError):
+                backend.header_tip.read(fresh=True)
+            self.assertFalse(backend.getSyncStatus()["synced"])
+            poll.return_value = {"height": 101, "hex": "ef"}
+            self.assertEqual(backend.getBlockHeight(), 101)
 
     def test_bitcoin_server_with_shared_genesis_is_rejected(self):
         from basicswap.interface.electrum_blockchain import InvalidHeader

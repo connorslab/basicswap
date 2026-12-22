@@ -404,6 +404,16 @@ class TestBitcoinBlake2bHeaders(unittest.TestCase):
                     hash_header(net.decode_header(bytes(raw), 1)), expected
                 )
 
+        # Knots permits bits 3-5 but rejects either of the two highest bits.
+        raw = bytearray(template)
+        for flag in (8, 16, 32):
+            raw[110] = flag
+            net.decode_header(bytes(raw), 1)
+        for flag in (64, 128):
+            raw[110] = flag
+            with self.assertRaises(InvalidHeader):
+                net.decode_header(bytes(raw), 1)
+
     def test_electrum_fork_transition(self):
         # Mainnet headers immediately before and at the Blake2b activation.
         previous = bytes.fromhex(

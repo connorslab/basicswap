@@ -76,8 +76,6 @@ scriptless_coins = (
 xmr_based_coins = (Coins.XMR, Coins.WOW)
 electrum_coins = (Coins.BTC, Coins.LTC, Coins.BTCB2)
 
-btcb2_swap_coins = (Coins.BTC, Coins.XMR, Coins.LTC, Coins.ETH, Coins.ARC)
-
 evm_contract_coins = (Coins.ETH, Coins.STABLE, Coins.ARC)
 
 

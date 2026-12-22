@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 
+# Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 """Wire format and proof of work from Bitcoin Knots primitives/block.cpp (MIT)."""
 
-from binascii import unhexlify
 from hashlib import blake2b, sha256
 
 from basicswap.interface.electrum_blockchain import (
@@ -116,7 +116,7 @@ class BTCB2HeaderNet(HeaderNet):
             size = self.header_size(height)
             if not isinstance(item, str) or len(item) != 2 * size:
                 raise RequestCorrupted("Invalid BTCB2 header length")
-            headers.append(unhexlify(item))
+            headers.append(bytes.fromhex(item))
         return headers
 
     def decode_header(self, raw: bytes, height: int) -> dict:
@@ -133,6 +133,7 @@ class BTCB2HeaderNet(HeaderNet):
             or int.from_bytes(raw[128:132], "little", signed=True) != height
         ):
             raise InvalidHeader(f"Invalid BTCB2 header version or height at {height}")
+        # Knots rejects only bits 6 and 7. Bits 3-5 are valid nonce space.
         if raw[110] & 0xC0:
             raise InvalidHeader(f"Reserved BTCB2 header flags at {height}")
         digest = extended_hash(raw)

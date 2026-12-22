@@ -76,7 +76,6 @@ from .chainparams import (
     Fiat,
     ticker_map,
     coins_without_segwit,
-    btcb2_swap_coins,
     scriptless_coins,
     xmr_based_coins,
 )
@@ -156,7 +155,7 @@ from .util.smsg import (
     SMSG_VERSION_LEGACY,
     smsgGetID,
 )
-from .interface.base import Curves
+from .interface.base import Curves, getElectrumInterface
 from .interface.evm.base import (
     EvmTxStates,
     nodesWithSelected,
@@ -614,15 +613,6 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         extra_opts={},
     ):
         super().__init__(data_dir, settings, chain, log_name)
-        btcb2_settings = settings.get("chainclients", {}).get("bitcoinblake2b")
-        if btcb2_settings is not None and btcb2_settings.get("coin_id") != int(
-            Coins.BTCB2
-        ):
-            raise ValueError(
-                "Incompatible Bitcoin Blake2b configuration. Use your original "
-                "BasicSwap version with this data directory. For a new BTCB2 wallet, "
-                "run basicswap-prepare in a separate data directory."
-            )
 
         v = __version__.split(".")
         self._version = struct.pack(">HHH", int(v[0]), int(v[1]), int(v[2]))
@@ -1445,44 +1435,22 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 self.coin_clients[coin], self.chain, self
             )
             return interface
-        elif coin == Coins.BTC:
-            from .interface.btc.btc import BTCInterface
-
-            connection_type = self.coin_clients[coin].get("connection_type", "rpc")
-            interface = BTCInterface(self.coin_clients[coin], self.chain, self)
-
-            if connection_type == "electrum":
+        elif coin in electrum_coins:
+            interface_class = getElectrumInterface(coin)
+            interface = interface_class(self.coin_clients[coin], self.chain, self)
+            if self.coin_clients[coin].get("connection_type", "rpc") == "electrum":
                 self._initElectrumBackend(coin, interface)
+            elif coin == Coins.LTC:
+                from .interface.ltc.ltc import LTCInterfaceMWEB
 
-            return interface
-        elif coin == Coins.BTCB2:
-            from .interface.btcb2.btcb2 import BTCB2Interface
-
-            interface = BTCB2Interface(self.coin_clients[coin], self.chain, self)
-            if self.coin_clients[coin]["connection_type"] == "electrum":
-                ensure(
-                    self._initElectrumBackend(coin, interface),
-                    "BTCB2 Electrum setup failed",
+                self.coin_clients[coin]["interface_mweb"] = LTCInterfaceMWEB(
+                    self.coin_clients[coin], self.chain, self
                 )
             return interface
         elif coin == Coins.BCH:
             from .interface.bch.bch import BCHInterface
 
             return BCHInterface(self.coin_clients[coin], self.chain, self)
-        elif coin == Coins.LTC:
-            from .interface.ltc.ltc import LTCInterface, LTCInterfaceMWEB
-
-            connection_type = self.coin_clients[coin].get("connection_type", "rpc")
-            interface = LTCInterface(self.coin_clients[coin], self.chain, self)
-
-            if connection_type == "electrum":
-                self._initElectrumBackend(coin, interface)
-            else:
-                self.coin_clients[coin]["interface_mweb"] = LTCInterfaceMWEB(
-                    self.coin_clients[coin], self.chain, self
-                )
-
-            return interface
         elif coin == Coins.DOGE:
             from .interface.doge.doge import DOGEInterface
 
@@ -1556,8 +1524,6 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 "bitcoincash",
             ):
                 pidfilename += "d"
-            else:
-                pidfilename = chainparams[coin].get("core_binname", pidfilename)
 
             pidfilepath = os.path.join(
                 self.getChainDatadirPath(coin), pidfilename + ".pid"
@@ -2108,12 +2074,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         return 600
 
     def checkCoinsReady(self, coin_from, coin_to) -> None:
-        if Coins.BTCB2 in (coin_from, coin_to):
-            self.ci(Coins.BTCB2).checkSwapChain()
         check_coins = (coin_from, coin_to)
         for c in check_coins:
             require_public_wallet(c)
             ci = self.ci(c)
+            ci.checkSwapChain()
             if self._restrict_unknown_seed_wallets and not ci.knownWalletSeed():
                 try:
                     self.checkWalletSeed(c)
@@ -3062,8 +3027,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             try:
                 ci = self.ci(coin_type)
                 rpc_func = make_rpc_func(rpcport, rpcauth, wallet_name, rpchost)
-                if coin_type == Coins.BTCB2:
-                    ci.checkRPCChain(rpc_func)
+                ci.checkRPCChain(rpc_func)
                 rpc_address = rpc_func("getnewaddress", [])
             except Exception as e:
                 self.log.error(f"Could not get RPC address: {e}")
@@ -3166,7 +3130,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
                     sighash = ci.walletSignatureHash(tx, i, script_code, utxos)
                     signature = privkey.sign(sighash, hasher=None)
-                    signature_der = signature + bytes([ci.swap_sighash_type])
+                    signature_der = signature + bytes([ci.sighash_type])
 
                     witness = CTxInWitness()
                     witness.scriptWitness = CScriptWitness()
@@ -4137,12 +4101,6 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         )
 
     def validateSwapType(self, coin_from, coin_to, swap_type):
-        if Coins.BTCB2 in (coin_from, coin_to):
-            other = coin_to if coin_from == Coins.BTCB2 else coin_from
-            ensure(
-                other in btcb2_swap_coins,
-                "Bitcoin Blake2b supports swaps with BTC, XMR, LTC, ETH and USDC on Arc",
-            )
 
         for coin in (coin_from, coin_to):
             require_public_wallet(coin)
@@ -15132,8 +15090,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 lock_tx_sent = True
 
         if lock_tx_sent is False:
-            if coin_to == Coins.BTCB2:
-                self.ci(coin_to).checkSwapChain()
+            self.ci(coin_to).checkSwapChain()
             lock_tx_signed = ci_from.signTxWithWallet(xmr_swap.a_lock_tx)
             if not self.isBchXmrSwap(offer):
                 # Double check txid hasn't changed, can happen if the prevouts are not segwit
@@ -15238,6 +15195,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         self.commitDB()
 
     def coinALockConfirmed(self, bid, xmr_swap, ci_from) -> bool:
+        ci_from.checkSwapChain()
         lock_tx_chain_info, _ = self.getCoinALockChainInfo(bid, xmr_swap, ci_from)
         return (
             lock_tx_chain_info is not None
@@ -18598,10 +18556,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 self.settings = settings_copy
         return settings_changed, suggest_reboot
 
-    def _validateBTCB2ElectrumSettings(self, settings):
-        from .interface.btcb2.electrum import electrum_network
-
-        electrum_network(
+    def _validateElectrumSettings(self, coin_id, settings):
+        getElectrumInterface(coin_id).validateElectrumSettings(
             self.chain,
             settings.get("electrum_clearnet_servers"),
             settings.get("electrum_onion_servers"),
@@ -18621,10 +18577,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         migration_message = None
         switching_wallet_modes = False
 
-        if coin_name == "bitcoinblake2b":
-            settings = self.settings["chainclients"][coin_name] | data
-            if settings.get("connection_type") == "electrum":
-                self._validateBTCB2ElectrumSettings(settings)
+        settings = self.settings["chainclients"][coin_name] | data
+        if settings.get("connection_type") == "electrum":
+            self._validateElectrumSettings(self.getCoinIdFromName(coin_name), settings)
 
         if "connection_type" in data:
             new_connection_type = data["connection_type"]
@@ -19021,8 +18976,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         settings_cc = self.settings["chainclients"][coin_name]
         if "connection_type_prev" not in settings_cc:
             raise ValueError("Can't find previous value.")
-        if coin_id == Coins.BTCB2 and settings_cc["connection_type_prev"] == "electrum":
-            self._validateBTCB2ElectrumSettings(settings_cc)
+        if settings_cc["connection_type_prev"] == "electrum":
+            self._validateElectrumSettings(coin_id, settings_cc)
         enableCoinSettings(settings_cc)
 
         settings_path = os.path.join(self.data_dir, cfg.CONFIG_FILENAME)
@@ -19040,7 +18995,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
         settings_cc = self.settings["chainclients"][coin_name]
 
-        if settings_cc["connection_type"] not in ("rpc", "electrum"):
+        if settings_cc["connection_type"] not in ("rpc", "electrum", "web3"):
             raise ValueError("Already disabled.")
 
         disableCoinSettings(settings_cc)

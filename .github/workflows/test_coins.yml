@@ -74,9 +74,7 @@ jobs:
             bch) add_entry test_bch bitcoincash;;
             doge) add_entry test_doge dogecoin;;
             eth) add_entry test_eth ethereum;;
-            btcb2)
-              add_entry test_btcb2 bitcoinblake2b
-              add_entry test_btcb2_xmr bitcoinblake2b bitcoinblake2b monero;;
+            btcb2) add_entry test_btcb2 bitcoinblake2b;;
             *)
               echo "Unknown coin: $1" >&2
               exit 1;;

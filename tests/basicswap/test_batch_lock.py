@@ -33,6 +33,7 @@ class FakeXmr:
     """Just enough of XMRInterface to exercise publishBLockTxs."""
 
     publishBLockTx = XMRInterface.publishBLockTx
+    refreshWallet = XMRInterface.refreshWallet
     publishBLockTxs = XMRInterface.publishBLockTxs
     findPendingLockTx = XMRInterface.findPendingLockTx
 
@@ -59,6 +60,8 @@ class FakeXmr:
 
     def rpc_wallet(self, method, params=None):
         self.calls.append((method, params))
+        if method == "get_height":
+            return {"height": 100}
         if method == "transfer":
             return {"tx_hash": "ab" * 32}
         if method == "get_transfers":
@@ -1169,6 +1172,23 @@ class TestBLockTxRetry(unittest.TestCase):
         self.assertEqual(len(c.published), 1)
         self.assertEqual(c.bid.xmr_b_lock_tx.txid, lock_txid)
         self.assertEqual(c.kv, {})
+
+    def test_lock_b_rechecks_the_chain_even_with_a_confirmed_lock_a(self):
+        from basicswap.chainparams import Coins
+        from basicswap.interface.btcb2.btcb2 import BTCB2Interface
+
+        c = self.make_client()
+        # A pre-fork output can fund the same lock on BTC and BTCB2.
+        offer, _ = c.sc.getXmrOfferFromSession(None, c.bid.offer_id)
+        offer.coin_from = int(Coins.BTCB2)
+        ci_a = self.make_client(BTCB2Interface).ci
+        ci_a.rpc = lambda *args: {"height": 100, "deployments": {}}
+        c.sc.ci = lambda coin: ci_a if coin == Coins.BTCB2 else c.ci
+
+        with self.assertRaisesRegex(ValueError, "Bitcoin Blake2b deployment"):
+            c.sc.sendXmrBidCoinBLockTx(c.bid_id, None)
+        self.assertEqual(c.funded, [])
+        self.assertEqual(c.published, [])
 
     def test_lock_b_waits_for_a_lock_a_that_left_the_chain(self):
         from basicswap.interface.base import TemporaryError

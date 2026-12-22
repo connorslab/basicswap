@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+# Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
@@ -74,8 +75,7 @@ class BTCB2Prepare(CoinPrepareModule):
     def prepareDataDir(
         self, ctx: PrepareContext, settings: dict, chain: str, extra_opts: dict
     ) -> None:
-        if chain == "testnet":
-            chain = params["testnet"]["chain_arg"]
+        chain = params[chain].get("chain_arg", chain)
         super().prepareDataDir(ctx, settings, chain, extra_opts)
 
     def writeCoinConfig(
@@ -90,6 +90,8 @@ class BTCB2Prepare(CoinPrepareModule):
         self.writeRpcAuth(fp, salt)
         if not settings["chainclients"][self.name].get("use_descriptors", False):
             fp.write("deprecatedrpc=create_bdb\n")
+        fp.write("prune=2000\n")
+        fp.write("pid=bitcoinblake2b.pid\n")
         fp.write("addresstype=bech32\n")
         fp.write("changetype=bech32\n")
         fp.write("fallbackfee=0.00002\n")

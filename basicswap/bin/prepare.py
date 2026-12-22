@@ -29,6 +29,7 @@ from urllib.request import urlopen
 import basicswap.config as cfg
 from basicswap import __version__
 from basicswap.base import getaddrinfo_tor
+from basicswap.interface.base import getElectrumInterface
 from basicswap.basicswap import BasicSwap
 from basicswap.basicswap_util import disableCoinSettings, enableCoinSettings
 from basicswap.chainparams import (
@@ -1819,15 +1820,9 @@ def main():
             elif coin_modes[coin_prefix] == "rpc":
                 use_electrum = False
 
-        if (
-            use_electrum
-            and coin_name == "bitcoinblake2b"
-            and coin_name in with_coins | {add_coin}
-        ):
-            from basicswap.interface.btcb2.electrum import electrum_network
-
-            electrum_network(
-                chain, electrum_servers.get(coin_prefix), use_tor=use_tor_proxy
+        if use_electrum and coin_name in with_coins | {add_coin}:
+            getElectrumInterface(getCoinIdFromName(coin_name)).validateElectrumSettings(
+                chain, electrum_servers.get(coin_prefix), None, use_tor_proxy
             )
         if use_electrum:
             chainclients[coin_name]["connection_type"] = "electrum"

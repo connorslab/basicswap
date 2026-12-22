@@ -25,6 +25,7 @@ from basicswap.basicswap_util import (
     getVoutByScriptPubKey,
 )
 from basicswap.interface.base import Secp256k1Interface
+from basicswap.interface.electrumx import ElectrumConnection
 from basicswap.interface.utils import FeeValidator
 from basicswap.util import (
     FEE_RATE_CACHE_SECONDS,
@@ -225,7 +226,12 @@ def extractScriptLockRefundScriptValues(script_bytes: bytes):
 class BTCInterface(FeeValidator, Secp256k1Interface):
     _scantxoutset_lock = threading.Lock()
     _MAX_SCANTXOUTSET_RETRIES = 3
-    swap_sighash_type = SIGHASH_ALL
+    sighash_type = SIGHASH_ALL
+    electrum_connection_class = ElectrumConnection
+
+    @classmethod
+    def supportsElectrum(cls, chain: str) -> bool:
+        return cls.coin_type() in electrum_coins
 
     @staticmethod
     def retargetInterval() -> int | None:
@@ -2598,7 +2604,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         return True
 
     def swapSignatureHash(self, script, tx, input_n, value):
-        return SegwitV0SignatureHash(script, tx, input_n, self.swap_sighash_type, value)
+        return SegwitV0SignatureHash(script, tx, input_n, self.sighash_type, value)
 
     def walletSignatureHash(self, tx, index, script_code, utxos):
         return self.swapSignatureHash(script_code, tx, index, utxos[index]["value"])
@@ -2627,7 +2633,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                 nonce = (ffi.NULL, ffi.new("unsigned char [32]", extra_entropy))
             sig = eck.sign(sig_hash, hasher=None, custom_nonce=nonce)
             if len(sig) < 71:
-                return sig + bytes((self.swap_sighash_type,))
+                return sig + bytes((self.sighash_type,))
         raise RuntimeError("sign failed.")
 
     def signTxOtVES(
@@ -2659,7 +2665,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         return ecdsaotves_enc_verify(Ks, Ke, sig_hash, ct)
 
     def decryptOtVES(self, k: bytes, esig: bytes) -> bytes:
-        return ecdsaotves_dec_sig(k, esig) + bytes((self.swap_sighash_type,))
+        return ecdsaotves_dec_sig(k, esig) + bytes((self.sighash_type,))
 
     def recoverEncKey(self, esig, sig, K):
         return ecdsaotves_rec_enc_key(K, esig, sig[:-1])  # Strip sighash type
@@ -2673,11 +2679,12 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         prevout_script: bytes,
         prevout_value: int,
     ) -> bool:
-        # The node computes its digest using the signature's declared hash type.
+        # A signature with another hash type could verify against our configured
+        # digest here but fail on the node, which uses the declared hash type.
         if isinstance(sig, bytes) is False or len(sig) < 1:
             return False
         sig_hash_type = sig[-1]
-        if sig_hash_type != self.swap_sighash_type:
+        if sig_hash_type != self.sighash_type:
             return False
 
         tx = self.loadTx(tx_bytes)
@@ -3328,7 +3335,6 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                     }
                 )
 
-        ensure(len(utxos) == len(parsed_tx.vin), "Missing wallet input")
         for i, (vin, utxo) in enumerate(zip(parsed_tx.vin, utxos)):
             address = utxo.get("address")
             if not address:
