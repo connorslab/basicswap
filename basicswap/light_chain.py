@@ -11,6 +11,7 @@ import http.client
 import json
 import re
 import struct
+import time
 from dataclasses import dataclass
 
 from basicswap.chainparams import Coins
@@ -68,6 +69,10 @@ class Output:
         _integer(self.height)
 
 
+class NetworkMismatch(TemporaryError):
+    """A reachable source identified a different network."""
+
+
 class _PublicTLS(ElectrumConnection):
     def _wrap_pinned(self, sock):
         sock.close()
@@ -88,7 +93,7 @@ class PublicElectrum:
         call = self._peer.call
         call("server.version", ["BasicSwap", "1.4"])
         if call("server.features", [])["genesis_hash"] != GENESIS[self.coin.name]:
-            raise TemporaryError("Unexpected genesis")
+            raise NetworkMismatch("Unexpected genesis")
         if self.coin == Coins.BCH:
             raw = bytes.fromhex(call("blockchain.block.header", [478559]))
             if (
@@ -96,7 +101,7 @@ class PublicElectrum:
                 or hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
                 != BCH_FORK
             ):
-                raise TemporaryError("Wrong BCH fork")
+                raise NetworkMismatch("Wrong BCH fork")
         tip = call("blockchain.headers.subscribe", [])
         if len(bytes.fromhex(tip["hex"])) < 80:
             raise TemporaryError("Incomplete tip")
@@ -108,6 +113,9 @@ class PublicElectrum:
         )
         if len(raw) < 80:
             raise TemporaryError("Incomplete block header")
+        if self.coin in (Coins.NMC, Coins.DOGE):
+            # AuxPoW proofs can have different encodings for the same header.
+            raw = raw[:80]
         return hashlib.sha256(raw).digest()
 
     def activity(self, address, script):
@@ -165,11 +173,18 @@ class Explorer:
             Coins.DASH: (("insight.dash.org", "/insight-api"),),
         }[coin][server]
         self._conn = http.client.HTTPSConnection(self.host, timeout=15)
+        self._next_request = 0.0
 
     def close(self):
         self._conn.close()
 
     def _get(self, path, plain=False):
+        # The public dcrdata API limits bursts, including ordinary wallet scans.
+        if self.coin == Coins.DCR:
+            delay = self._next_request - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self._next_request = time.monotonic() + 1.2
         try:
             self._conn.request("GET", self._prefix + path)
             response = self._conn.getresponse()
@@ -199,7 +214,7 @@ class Explorer:
             genesis = self._get("/api/block/0/hash", plain=True)
             height = int(self._get("/api/block/best/height", plain=True))
         if genesis != GENESIS[self.coin.name]:
-            raise TemporaryError("Unexpected genesis")
+            raise NetworkMismatch("Unexpected genesis")
         return _integer(height, 1)
 
     def anchor(self, height):

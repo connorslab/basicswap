@@ -209,6 +209,27 @@ def test_incomplete_and_mining_parent(wallet):
         read_output(wallet.ci, mining, wallet.ci.getTxid(mining), 0)
 
 
+def test_rewards_do_not_hide_other_deposits(wallet):
+    item, raw = payment(wallet, Path(0, 0))
+    reward = _unsigned(
+        wallet.ci.coin_type(),
+        [Outpoint(bytes(32), 0xFFFFFFFF, 1000)],
+        [Payment(wallet.script(item.path), 1000)],
+    ).serialize()
+    index = Mock(coin=wallet.ci.coin_type())
+    index.tip.return_value = 700
+    index.anchor.return_value = bytes(32)
+    rows = [
+        Output(wallet.ci.getTxid(reward), 0, 1000, 690),
+        Output(item.txid, 0, item.value, 695),
+    ]
+    index.activity.side_effect = [(True, rows), (False, []), (False, [])]
+    index.parent.side_effect = [reward, raw]
+    report = wallet.discover(index, gap=1)
+    assert report.used == (item.path,)
+    assert report.outputs == ((item, 695),)
+
+
 def test_tip_advancing(wallet):
     a, raw = payment(wallet, Path(0, 0))
     server = Mock(coin=wallet.ci.coin_type())
@@ -390,3 +411,185 @@ def test_insight_header_and_integer_amount():
     raw = bytes.fromhex("01000000" + "02" * 32 + "03" * 32 + "05000000904b271909000000")
     assert src.anchor(20) == hashlib.sha256(raw).digest()
     assert src.activity(address, b"") == (True, [Output(bytes([4]) * 32, 1, 12345, 18)])
+
+
+def test_verified_rpc_fallback(wallet, tmp_path, monkeypatch):
+    from decimal import Decimal
+    from basicswap.light_rpc import ChainRPC, rpc_file
+
+    coin = wallet.ci.coin_type()
+    monkeypatch.setenv("BSX_LIGHT_RPC_DIR", str(tmp_path))
+    config = rpc_file(coin, tmp_path)
+    config.write_text('{"endpoint":"https://node.example.org:1234"}')
+    config.chmod(0o600)
+    funding, raw = payment(wallet, Path(0, 1))
+    index = Mock(host="index.example.org", coin=coin)
+    index.tip.return_value = 500
+    index.anchor.return_value = bytes(32)
+    index.parent.return_value = raw
+    index.activity.return_value = True, [Output(funding.txid, 0, funding.value, 495)]
+    monkeypatch.setattr("basicswap.light_rpc.public_source", lambda coin, n: [index][n])
+    monkeypatch.setattr(ChainRPC, "tip", lambda self: 500)
+    monkeypatch.setattr(ChainRPC, "anchor", lambda self, h: bytes(32))
+    response = dict(
+        confirmations=6,
+        value=Decimal("0.01"),
+        scriptPubKey={"hex": wallet.script(funding.path).hex()},
+        bestblock="01" * 32,
+    )
+
+    def lookup(self, method, params):
+        return dict(getblockcount=500, getblockhash="01" * 32, gettxout=response)[
+            method
+        ]
+
+    monkeypatch.setattr(ChainRPC, "_read", lookup)
+    assert wallet.verify_funding(None, [funding], confirmations=6) == {
+        funding.txid: raw
+    }
+    for key, value in (("confirmations", 5), ("value", Decimal("0.02"))):
+        old = response[key]
+        response[key] = value
+        with pytest.raises(TemporaryError, match="Conflicting node"):
+            wallet.verify_funding(None, [funding], confirmations=6)
+        response[key] = old
+    response.clear()
+    with pytest.raises(TemporaryError, match="spent"):
+        wallet.verify_funding(None, [funding], confirmations=6)
+
+
+def test_recover_pending_contract(wallet, tmp_path):
+    db = tmp_path / "recovery.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        CREATE TABLE kv_string(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE wallet_locked_utxos(coin_type INTEGER,txid TEXT,vout INTEGER,value INTEGER,address TEXT,bid_id BLOB,locked_at INTEGER,expires_at INTEGER,UNIQUE(coin_type,txid,vout));
+    """)
+    c = conn.cursor()
+    a, raw = payment(wallet, Path(0, 0))
+    other, raw_other = payment(wallet, Path(1, 2))
+    parents = {a.txid: raw, other.txid: raw_other}
+    outputs = [Payment(wallet.script(Path(0, 4)), a.value + other.value - 2500)]
+    bid = bytes([1]) * 28
+    c.execute("BEGIN")
+
+    def stage(items, outputs):
+        return wallet.stage_contract(c, bid, items, outputs, parents, fee=2500)
+
+    unsigned = stage([a, other], outputs)
+    assert stage([a, other], outputs) == unsigned
+    with pytest.raises(ValueError, match="already staged"):
+        stage([other, a], outputs)
+    conn.commit()
+    conn.close()
+    wallet.lock()
+    restored = LocalWallet(wallet.ci, bytes(range(32)))
+    conn = sqlite3.connect(db)
+    c = conn.cursor()
+    with pytest.raises(ValueError, match="template"):
+        restored.restore_contract(c, bid, unsigned + b"x")
+    with pytest.raises(ValueError, match="No saved contract"):
+        restored.restore_contract(c, bytes(28), unsigned)
+    inputs, payments, fee = restored.restore_contract(c, bid, unsigned)
+    assert inputs == (a, other)
+    assert payments == tuple(outputs)
+    assert fee == 2500
+    assert (
+        restored.spend(inputs, payments, parents, fee=fee, expected=unsigned)
+        != unsigned
+    )
+    sources = [
+        Mock(host=name, coin=wallet.ci.coin_type()) for name in ("first", "second")
+    ]
+
+    def history(address, script):
+        funding = next(i for i in inputs if restored.script(i.path) == script)
+        return True, [Output(funding.txid, funding.vout, funding.value, 495)]
+
+    for src in sources:
+        src.tip.return_value = 500
+        src.anchor.return_value = bytes(32)
+        src.activity.side_effect = history
+        src.parent.side_effect = lambda out: parents[out.txid]
+    signed = restored.sign_staged_contract(
+        c, bid, unsigned, confirmations=6, sources=sources
+    )
+    assert signed == restored.spend(
+        inputs, payments, parents, fee=fee, expected=unsigned
+    )
+    sources[1].activity.side_effect = None
+    sources[1].activity.return_value = True, []
+    with pytest.raises(TemporaryError, match="missing lock"):
+        restored.sign_staged_contract(
+            c, bid, unsigned, confirmations=6, sources=sources
+        )
+    c.execute("DELETE FROM wallet_locked_utxos WHERE txid=?", (other.txid.hex(),))
+    with pytest.raises(ValueError, match="reservation"):
+        restored.restore_contract(c, bid, unsigned)
+    conn.close()
+
+
+def test_pace_decred_lookups(monkeypatch):
+    src = Explorer(Coins.DCR)
+    src._conn = Mock()
+    reply = src._conn.getresponse.return_value
+    reply.status = 200
+    reply.read.return_value = b"1234"
+    now = Mock(return_value=50.0)
+    sleep = Mock()
+    monkeypatch.setattr("basicswap.light_chain.time.monotonic", now)
+    monkeypatch.setattr("basicswap.light_chain.time.sleep", sleep)
+    assert src._get("/api/block/best/height") == 1234
+    sleep.assert_not_called()
+    assert src._get("/api/block/best/height") == 1234
+    sleep.assert_called_once_with(pytest.approx(1.2))
+
+
+def test_proof_of_funds(wallet):
+    ci = wallet.ci
+    item, raw = payment(wallet, Path(0, 1))
+    sources = [Mock(host=name, coin=ci.coin_type()) for name in ("first", "second")]
+    for src in sources:
+        src.tip.return_value = 500
+        src.anchor.return_value = bytes(32)
+        src.activity.return_value = True, [Output(item.txid, 0, item.value, 495)]
+        src.parent.return_value = raw
+    commitment = bytes(range(32))
+
+    def prove(amount=item.value, inputs=(item,)):
+        return wallet.proof_of_funds(
+            inputs, amount, commitment, confirmations=6, sources=sources
+        )
+
+    with pytest.raises(ValueError, match="Insufficient"):
+        prove(item.value + 1)
+    with pytest.raises(ValueError, match="signing address"):
+        prove(inputs=[item, replace(item, path=Path(1, 2))])
+    address, signature, points = prove()
+    assert bool(points) == (ci.coin_type() in (Coins.DCR, Coins.FIRO))
+    assert ci.decodeProofUtxos(ci.encodeProofUtxos(points)) == points
+    from copy import copy
+
+    peer = copy(ci)
+    peer.using_segwit = Mock(return_value=ci.coin_type() == Coins.NMC)
+    if ci.coin_type() == Coins.DCR:
+        peer.rpc = Mock(
+            return_value={
+                "scriptPubKey": {"hex": wallet.script(item.path).hex()},
+                "value": "0.01",
+            }
+        )
+    elif ci.coin_type() == Coins.FIRO:
+        peer.getTxOut = Mock(return_value=ci.loadTx(raw).vout[0])
+    else:
+        peer.useBackend = Mock(return_value=False)
+        peer.getUTXOBalance = Mock(return_value=item.value)
+    assert peer.verifyProofOfFunds(address, signature, points, commitment) == item.value
+    if ci.coin_type() == Coins.DCR:
+        peer.rpc.assert_called_once_with("gettxout", [item.txid.hex(), item.vout, 0])
+    elif ci.coin_type() == Coins.FIRO:
+        peer.getTxOut.assert_called_once_with(item.txid, item.vout)
+    else:
+        peer.getUTXOBalance.assert_called_once_with(wallet.address(item.path))
+    with pytest.raises(ValueError, match="signature invalid"):
+        ci.verifyProofOfFunds(address, signature, points, bytes(32))

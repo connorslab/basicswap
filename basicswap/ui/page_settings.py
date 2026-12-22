@@ -5,6 +5,7 @@
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 import html
+import os
 
 from decimal import Decimal, InvalidOperation
 
@@ -61,12 +62,50 @@ def page_settings(self, url_split, post_string):
     messages = []
     err_messages = []
     extra_headers = []
+    rpc_root = os.environ.get("BSX_LIGHT_RPC_DIR")
+    if (
+        swap_client.chain != "mainnet"
+        or not swap_client.settings.get("client_auth_hash")
+        or swap_client.use_tor_proxy
+        or swap_client.settings.get("use_tor")
+    ):
+        rpc_root = None
+    if rpc_root:
+        from basicswap.light_rpc import rpc_file, save_rpc
+        from basicswap.light_chain import GENESIS
+    light_selected = None
     active_tab = "coins"
     swap_wallets_prune = None
     form_data = self.checkForm(post_string, "settings", err_messages)
     if form_data:
         try:
-            if have_data_entry(form_data, "apply_fill_reporting"):
+            if have_data_entry(form_data, "light_node"):
+                ticker = get_data_entry(form_data, "light_node")
+                if not rpc_root or ticker not in GENESIS:
+                    raise ValueError("Unknown light wallet")
+                light_selected = ticker
+                if have_data_entry(form_data, "remove_node"):
+                    rpc_file(Coins[ticker], rpc_root).unlink(missing_ok=True)
+                    messages.append(f"{ticker} backup removed.")
+                elif have_data_entry(form_data, "save_node"):
+                    try:
+                        save_rpc(
+                            Coins[ticker],
+                            rpc_root,
+                            get_data_entry(form_data, "light_endpoint").strip(),
+                            get_data_entry_or(form_data, "light_user", ""),
+                            get_data_entry_or(form_data, "light_password", ""),
+                        )
+                    except Exception:
+                        err_messages.append(
+                            f"Could not verify the {ticker} node. Check the address, "
+                            "network and RPC login. No changes saved."
+                        )
+                    else:
+                        messages.append(f"{ticker} backup verified and saved.")
+                else:
+                    raise ValueError("Choose a node action.")
+            elif have_data_entry(form_data, "apply_fill_reporting"):
                 active_tab = "general"
                 enabled = have_data_entry(form_data, "report_individual_fills")
                 swap_client.editGeneralSettings(
@@ -753,6 +792,11 @@ def page_settings(self, url_split, post_string):
             "err_messages": err_messages,
             "summary": swap_client.getSummary(),
             "chains": chains_formatted,
+            "light_selected": light_selected,
+            "light_nodes": {
+                symbol: rpc_file(Coins[symbol], rpc_root).is_file()
+                for symbol in sorted(GENESIS)
+            } if rpc_root else {},
             "general_settings": general_settings,
             "chart_settings": chart_settings,
             "security_settings": security_settings,

@@ -2,6 +2,9 @@
 # Distributed under the MIT software license, see the accompanying file LICENSE.
 """Local transparent spends. No RPC or endpoint-supplied signing requests."""
 
+import base64
+import hashlib
+import json
 import time
 from dataclasses import dataclass
 
@@ -20,6 +23,7 @@ from basicswap.contrib.test_framework.script import (
     OP_CHECKSIG,
 )
 from basicswap.interface.dcr import messages as dcr
+from basicswap.light_rpc import ChainRPC, verification_sources
 from basicswap.util import TemporaryError
 from basicswap.util.extkey import ExtKeyPair
 
@@ -76,6 +80,10 @@ def _p2pkh(pkh):
     return CScript([OP_DUP, OP_HASH160, pkh, OP_EQUALVERIFY, OP_CHECKSIG])
 
 
+class RewardOutput(ValueError):
+    """Recognized mining or staking output excluded from transparent funding."""
+
+
 def read_output(ci, parent, txid, vout):
     """Obtain the script and amount from the referenced raw transaction."""
     if type(txid) is not bytes or len(txid) != 32 or not parent:
@@ -83,10 +91,12 @@ def read_output(ci, parent, txid, vout):
     tx = ci.loadTx(parent)
     if tx.serialize() != parent or ci.getTxid(tx) != txid:
         raise ValueError("Parent transaction mismatch")
-    if not tx.vin or tx.vin[0].prevout.hash == 0:
-        raise ValueError("Mining rewards need a maturity check")
+    if not tx.vin:
+        raise ValueError("Missing parent inputs")
     if type(vout) is not int or not 0 <= vout < len(tx.vout):
         raise ValueError("Invalid output index")
+    if tx.vin[0].prevout.hash == 0:
+        raise RewardOutput("Mining rewards need a maturity check")
     out = tx.vout[vout]
     if ci.coin_type() == Coins.DCR:
         # An ordinary payment can spend an input from the stake tree. Check
@@ -103,7 +113,7 @@ def read_output(ci, parent, txid, vout):
         and tx.vout[0].nValue == 0
         and not tx.vout[0].scriptPubKey
     ):
-        raise ValueError("Coinstake outputs need a maturity check")
+        raise RewardOutput("Coinstake outputs need a maturity check")
     return Payment(bytes(out.scriptPubKey), _amount(out.nValue))
 
 
@@ -251,6 +261,9 @@ class LocalWallet:
         """Re-read selected outpoints from each index before reserving them."""
         if type(confirmations) is not int or confirmations < 1:
             raise ValueError("Invalid confirmation requirement")
+        if sources is None:
+            with verification_sources(self.ci.coin_type()) as peers:
+                return self.verify_funding(peers, inputs, confirmations=confirmations)
         sources = tuple(sources)
         parents = {}
         seen = set()
@@ -268,6 +281,54 @@ class LocalWallet:
         if not seen:
             raise ValueError("Missing funding inputs")
         return parents
+
+    def proof_of_funds(
+        self, inputs, amount, commitment, *, confirmations, sources=None
+    ):
+        """Prove confirmed funds at a single address using the peer's wire format."""
+        from basicswap.interface.btc.btc import MAX_PROOF_UTXOS
+
+        inputs = tuple(inputs)
+        coin = self.ci.coin_type()
+        if not isinstance(commitment, bytes) or not commitment:
+            raise ValueError("Missing proof commitment")
+        if len({i.path for i in inputs}) != 1:
+            raise ValueError("Proof inputs must share a signing address")
+        if sum(_amount(i.value) for i in inputs) < _amount(amount):
+            raise ValueError("Insufficient proof amount")
+        points = []
+        if coin in (Coins.DCR, Coins.FIRO):
+            if len(inputs) > MAX_PROOF_UTXOS:
+                raise ValueError("Too many proof inputs")
+            for i in inputs:
+                if type(i.vout) is not int or not 0 <= i.vout <= 65535:
+                    raise ValueError("Invalid proof input index")
+                points.append(
+                    (i.txid, i.vout, 0) if coin == Coins.DCR else (i.txid, i.vout)
+                )
+        self.verify_funding(sources, inputs, confirmations=confirmations)
+        key = self._key(inputs[0].path)
+        address = self.ci.pkh_to_address(self.ci.pkh(self.ci.getPubkey(key)))
+        message = address + "_swap_proof_"
+        if points:
+            message += hashlib.sha256(self.ci.encodeProofUtxos(points)).hexdigest()
+        message += commitment.hex()
+        if coin == Coins.DCR:
+            from basicswap.util.crypto import blake256
+            from basicswap.util.script import SerialiseNumCompact
+
+            magic = self.ci.chainparams()["message_magic"].encode()
+            data = SerialiseNumCompact(len(magic)) + magic
+            data += SerialiseNumCompact(len(message)) + message.encode()
+            sig = PrivateKey(key).sign_recoverable(blake256(data), hasher=None)
+            signature = base64.b64encode(bytes([31 + sig[64]]) + sig[:64]).decode()
+        else:
+            signature = self.ci._signMessageWithKeyLocal(
+                self.ci.encodeKey(key), message
+            )
+        if not self.ci.verifyMessage(address, message, signature):
+            raise ValueError("Local proof signature mismatch")
+        return address, signature, points
 
     def _counter(self, branch):
         Path(branch, 0)
@@ -311,6 +372,83 @@ class LocalWallet:
                     "ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
                     (self._counter(branch), last),
                 )
+
+    def _plan_key(self, bid_id):
+        if not isinstance(bid_id, bytes) or len(bid_id) != 28:
+            raise ValueError("Missing funding bid")
+        return f"light_contract_v1:{self.ci.coin_type().name}:{bid_id.hex()}"
+
+    def stage_contract(self, cursor, bid_id, inputs, payments, parents, *, fee):
+        """Save only public signing metadata alongside the unsigned chain-A lock."""
+        inputs, payments = tuple(inputs), tuple(payments)
+        template = self.prepare_contract(inputs, payments, parents, fee=fee)
+        key = self._plan_key(bid_id)
+        plan = json.dumps(
+            {
+                "hash": hashlib.sha256(template).hexdigest(),
+                "inputs": [
+                    [i.txid.hex(), i.vout, i.path.branch, i.path.index] for i in inputs
+                ],
+                "payments": [[p.script.hex(), p.value] for p in payments],
+                "fee": fee,
+            },
+            separators=(",", ":"),
+        )
+        if not cursor.connection.in_transaction:
+            raise ValueError("Missing swap journal transaction")
+        cursor.execute("SAVEPOINT light_contract")
+        try:
+            self.reserve_inputs(cursor, inputs, bid_id)
+            cursor.execute(
+                "INSERT INTO kv_string (key,value) VALUES (?,?) "
+                "ON CONFLICT(key) DO NOTHING",
+                (key, plan),
+            )
+            saved = cursor.execute(
+                "SELECT value FROM kv_string WHERE key=?", (key,)
+            ).fetchone()
+            if not saved or saved[0] != plan:
+                raise ValueError("Contract already staged for this bid")
+        except BaseException:
+            cursor.execute("ROLLBACK TO light_contract")
+            raise
+        finally:
+            cursor.execute("RELEASE light_contract")
+        return template
+
+    def restore_contract(self, cursor, bid_id, template):
+        """Reload after a restart. The caller must recheck funding before signing."""
+        row = cursor.execute(
+            "SELECT value FROM kv_string WHERE key=?", (self._plan_key(bid_id),)
+        ).fetchone()
+        if not row:
+            raise ValueError("No saved contract for this bid")
+        plan = json.loads(row[0])
+        if plan["hash"] != hashlib.sha256(template).hexdigest():
+            raise ValueError("Contract template changed")
+        inputs = []
+        for txid, vout, branch, index in plan["inputs"]:
+            path = Path(branch, index)
+            row = cursor.execute(
+                "SELECT value,address FROM wallet_locked_utxos WHERE coin_type=? "
+                "AND txid=? AND vout=? AND bid_id=? AND expires_at=0",
+                (int(self.ci.coin_type()), txid, vout, bid_id),
+            ).fetchone()
+            if not row or row[1] != self.address(path):
+                raise ValueError("Funding reservation missing or changed")
+            inputs.append(Input(bytes.fromhex(txid), vout, _amount(row[0]), path))
+        payments = tuple(
+            Payment(bytes.fromhex(s), _amount(n)) for s, n in plan["payments"]
+        )
+        return tuple(inputs), payments, plan["fee"]
+
+    def sign_staged_contract(
+        self, cursor, bid_id, template, *, confirmations, sources=None
+    ):
+        """Sign only the reserved template, with a fresh check after any restart."""
+        inputs, payments, fee = self.restore_contract(cursor, bid_id, template)
+        parents = self.verify_funding(sources, inputs, confirmations=confirmations)
+        return self.spend(inputs, payments, parents, fee=fee, expected=template)
 
     def reserve_inputs(self, cursor, inputs, bid_id):
         """Reserve all inputs in the swap journal's transaction, without timed expiry."""
@@ -391,7 +529,11 @@ class LocalWallet:
                     key = (row.txid, row.height)
                     if key not in parents:
                         parents[key] = source.parent(row)
-                    prev = read_output(self.ci, parents[key], *outpoint)
+                    try:
+                        prev = read_output(self.ci, parents[key], *outpoint)
+                    except RewardOutput:
+                        # Preserve the used path and keep scanning ordinary deposits.
+                        continue
                     if prev != Payment(script, row.value):
                         raise ValueError("Wallet output mismatch")
                     found.append((Input(*outpoint, row.value, path), row.height))
@@ -459,6 +601,9 @@ def check_lock(ci, sources, public_key, amount, txid, vout):
         or not ci.verifyPubkey(public_key)
     ):
         raise ValueError("Invalid lock public key")
+    if sources is None:
+        with verification_sources(ci.coin_type()) as peers:
+            return check_lock(ci, peers, public_key, amount, txid, vout)
     expected = Payment(bytes(ci.getPkDest(public_key)), _amount(amount))
     address = ci.encodeSharedAddress(None, public_key)
     sources = tuple(sources)
@@ -473,7 +618,14 @@ def check_lock(ci, sources, public_key, amount, txid, vout):
     if len(set(anchors)) != 1:
         raise TemporaryError("Conflicting chain tips")
     observed = None
-    for source in sources:
+    for source in sorted(sources, key=lambda s: isinstance(s, ChainRPC)):
+        if isinstance(source, ChainRPC):
+            if observed is None:
+                raise ValueError("A transaction index is required")
+            row = source.lookup(txid, vout, expected.script)
+            if row.value != amount or row.height != observed.height:
+                raise TemporaryError("Conflicting node observation")
+            continue
         used, outputs = source.activity(address, expected.script)
         matches = [out for out in outputs if (out.txid, out.vout) == (txid, vout)]
         if not used or len(matches) != 1 or not 0 < matches[0].height <= height:

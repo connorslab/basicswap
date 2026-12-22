@@ -1,0 +1,32 @@
+<details class="mb-6 bg-coolGray-100 dark:bg-gray-500 rounded-xl text-gray-900 dark:text-white" id="light-node-settings"{% if light_selected %} open{% endif %}>
+ <summary class="px-6 py-4 cursor-pointer font-semibold">Backup RPC nodes</summary>
+ <div class="px-6 pb-6">
+  <p class="text-sm text-gray-700 dark:text-gray-300 mb-4">Add a node to verify payments if a second public server is unavailable. DCR and NMC currently need one. Address history still uses a public indexer. Signing stays local.</p>
+  {% for symbol, configured in light_nodes.items() %}
+  <details class="border-t border-gray-200 dark:border-gray-600"{% if symbol == light_selected %} open{% endif %}>
+   <summary class="py-3 cursor-pointer font-medium">{{ symbol }} <span class="text-sm font-normal ml-2 text-gray-600 dark:text-gray-300">{{ 'Backup configured' if configured else 'No backup' }}</span></summary>
+   <form method="post" action="/settings" class="pb-4 space-y-4" autocomplete="off">
+    <input type="hidden" name="formid" value="{{ form_id }}">
+    <input type="hidden" name="light_node" value="{{ symbol }}">
+    {% set field = 'mt-1 block w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm' %}
+    <label class="block text-sm font-medium">{{ symbol }} node URL
+     <input type="url" required class="{{ field }}" name="light_endpoint" placeholder="https://node.example.org:1234" maxlength="512" spellcheck="false">
+    </label>
+    <p class="text-xs text-gray-700 dark:text-gray-300">Include the port. Use HTTPS or a trusted private IP over HTTP. Use a dedicated read-only RPC login. Credentials are saved in the service data folder. Never enter wallet passwords or recovery words.</p>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+     <label class="block text-sm font-medium">RPC username <input class="{{ field }}" name="light_user" maxlength="256" spellcheck="false" autocomplete="off"></label>
+     <label class="block text-sm font-medium">RPC password <input class="{{ field }}" type="password" name="light_password" maxlength="512" autocomplete="new-password"></label>
+    </div>
+    <button class="px-4 py-2 rounded-lg font-medium text-sm bg-blue-600 hover:bg-blue-700 text-white" type="submit" name="save_node" value="1">Verify and save</button>
+   </form>
+   {% if configured %}
+   <form method="post" action="/settings" class="pb-4">
+    <input type="hidden" name="formid" value="{{ form_id }}">
+    <input type="hidden" name="light_node" value="{{ symbol }}">
+    <button type="submit" name="remove_node" value="1" class="text-sm font-medium text-red-600 dark:text-red-400">Remove {{ symbol }} backup</button>
+   </form>
+   {% endif %}
+  </details>
+  {% endfor %}
+ </div>
+</details>

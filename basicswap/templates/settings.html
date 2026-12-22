@@ -66,6 +66,7 @@
  <div class="container px-4 mx-auto">
 
   <div class="tab-content{% if current_tab != 'coins' %} hidden{% endif %}" id="coins" role="tabpanel" aria-labelledby="coins-tab">
+   {% if light_nodes %}{% include 'inc_light_rpc.html' %}{% endif %}
    <form method="post" id="coins-form">
     <div class="space-y-6">
      {% for c in chains %}
