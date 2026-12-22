@@ -129,18 +129,40 @@ def test_discovery_gaps_and_reorg(wallet):
         wallet.discover(server, gap=1)
 
 
+def test_light_handshake_once_per_connection(monkeypatch):
+    from basicswap.interface.electrumx import ElectrumConnection
+
+    source = PublicElectrum(Coins.FIRO)
+    peer = source._peer
+    monkeypatch.setattr(ElectrumConnection, "connect", lambda self: None)
+    peer.get_server_version = Mock()
+    peer.call = Mock(
+        side_effect=[
+            {"genesis_hash": GENESIS["FIRO"]},
+            {"hex": "00" * 80, "height": 100},
+            {"genesis_hash": GENESIS["FIRO"]},
+            {"hex": "00" * 80, "height": 101},
+        ]
+    )
+    peer.connect()
+    assert source.tip() == 100
+    assert source.tip() == 101
+    peer.get_server_version.assert_called_once()
+    assert all(args[0][0] != "server.version" for args in peer.call.call_args_list)
+    peer.connect()
+    assert peer.get_server_version.call_count == 2
+
+
 def test_wrong_chain():
     source = PublicElectrum(Coins.BCH)
     source._peer = Mock()
     source._peer.call.side_effect = [
-        ["server", "1.4"],
         {"genesis_hash": GENESIS["BCH"]},
         "00" * 80,
     ]
     with pytest.raises(TemporaryError, match="Wrong BCH fork"):
         source.tip()
     source._peer.call.side_effect = [
-        ["server", "1.4"],
         {"genesis_hash": GENESIS["NMC"]},
     ]
     with pytest.raises(TemporaryError, match="genesis"):
@@ -914,3 +936,25 @@ def test_light_wallet_swap_selectors(wallet):
     for selector in (listAvailableCoins, listAvailableCoinsWithBalances):
         for side in selector(client, split_from=True):
             assert [row[0] for row in side] == [int(coin)]
+
+
+def test_light_dashboard_uses_only_recent_unlocked_balances():
+    from basicswap.basicswap import BasicSwap
+
+    client = Mock()
+    client.activeCoins.return_value = [Coins.BCH]
+    client.coin_clients = {Coins.BCH: {"connection_type": "light"}}
+    client.getTime.return_value = 100
+    client._wallet_info_refresh_seconds = 30
+    client._wallet_update_timeout = 1
+    client._is_locked = False
+    info = {"balance": "1.0", "lastupdated": 90}
+    client.getCachedWalletsInfo.return_value = {Coins.BCH: info}
+    assert BasicSwap.getWalletsInfo(client, {"ticker_key": True}) == {"BCH": info}
+    client.updateWalletsInfo.assert_called_once_with(only_coin=Coins.BCH)
+    client.thread_pool.submit.assert_not_called()
+    client._is_locked = True
+    assert BasicSwap.getWalletsInfo(client)[Coins.BCH]["balance_pending"]
+    client._is_locked = False
+    info["lastupdated"] = 35
+    assert BasicSwap.getWalletsInfo(client)[Coins.BCH]["balance_pending"]

@@ -871,6 +871,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         self.thread_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=4, thread_name_prefix="bsp"
         )
+        # Public index scans must not occupy the workers that service swaps.
+        self._light_scans = concurrent.futures.ThreadPoolExecutor(
+            max_workers=5, thread_name_prefix="light-wallet"
+        )
         self._electrum_spend_check_futures = {}
         self._electrum_cert_pins = None
 
@@ -1041,8 +1045,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             t.join(timeout=15)
 
         if sys.version_info[1] >= 9:
+            self._light_scans.shutdown(cancel_futures=True)
             self.thread_pool.shutdown(cancel_futures=True)
         else:
+            self._light_scans.shutdown()
             self.thread_pool.shutdown()
 
         self.swaps_in_progress.clear()
@@ -13021,6 +13027,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         ci_to = self.ci(coin_to)
         ensure(offer_data.coin_from != offer_data.coin_to, "coin_from == coin_to")
 
+        if Coins.BTCB2 not in (coin_from, coin_to) and any(
+            self.coin_clients[c].get("connection_type") == "light"
+            for c in (coin_from, coin_to)
+        ):
+            return  # Ignore unrelated offers for XBT-only lightweight wallets.
         self.validateSwapType(coin_from, coin_to, offer_data.swap_type)
         self.validateOfferAmounts(
             coin_from,
@@ -19414,9 +19425,14 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     < self._wallet_info_refresh_seconds
                 ):
                     continue
+                pool = self.thread_pool
+                if cc["connection_type"] == "light":
+                    if self._updating_wallets_info.get(int(c)) and not force_update:
+                        continue
+                    pool = self._light_scans
                 cc["last_updated_wallet_info"] = self.getTime()
                 self._updating_wallets_info[int(c)] = True
-                handle = self.thread_pool.submit(self.updateWalletInfo, c)
+                handle = pool.submit(self.updateWalletInfo, c)
                 futures.append((c, handle))
 
         if wait_for_complete and futures:
@@ -19446,6 +19462,32 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
     def getWalletsInfo(self, opts=None):
         rv = {}
         active_coins = [c for c in self.activeCoins() if c not in INTERNAL_WALLET_COINS]
+
+        # Only the aggregate dashboard uses recent light wallet snapshots.
+        # Per-coin queries and all spending checks still read fresh chain data.
+        light = [
+            c
+            for c in active_coins
+            if self.coin_clients[c].get("connection_type") == "light"
+        ]
+        if light:
+            for c in light:
+                self.updateWalletsInfo(only_coin=c)
+            cached = self.getCachedWalletsInfo()
+            for c in light:
+                key = chainparams[c]["ticker"] if opts and opts.get("ticker_key") else c
+                info = cached.get(c, {})
+                if (
+                    not self._is_locked
+                    and "balance" in info
+                    and 0
+                    <= self.getTime() - info.get("lastupdated", 0)
+                    <= 2 * self._wallet_info_refresh_seconds
+                ):
+                    rv[key] = info
+                else:
+                    rv[key] = {"name": getCoinName(c), "balance_pending": True}
+            active_coins = [c for c in active_coins if c not in light]
 
         def fetch_wallet_info(coin):
             key = (

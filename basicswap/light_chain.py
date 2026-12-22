@@ -74,6 +74,14 @@ class NetworkMismatch(TemporaryError):
 
 
 class _PublicTLS(ElectrumConnection):
+    def connect(self):
+        super().connect()
+        try:
+            self.get_server_version()
+        except Exception:
+            self.disconnect()
+            raise
+
     def _wrap_pinned(self, sock):
         sock.close()
         raise TemporaryError("Public wallet endpoints require a trusted certificate")
@@ -91,7 +99,6 @@ class PublicElectrum:
 
     def tip(self):
         call = self._peer.call
-        call("server.version", ["BasicSwap", "1.4"])
         if call("server.features", [])["genesis_hash"] != GENESIS[self.coin.name]:
             raise NetworkMismatch("Unexpected genesis")
         if self.coin == Coins.BCH:
