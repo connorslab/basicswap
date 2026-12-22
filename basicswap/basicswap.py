@@ -66,6 +66,7 @@ from .basicswap_util import (
     VisibilityOverrideOptions,
     XmrSplitMsgTypes,
 )
+from .light_swap import LightSwap, light_interface
 from .chainparams import (
     INTERNAL_WALLET_COINS,
     require_public_wallet,
@@ -1433,6 +1434,12 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             return False
 
     def createInterface(self, coin):
+        def wallet(parent):
+            cc = self.coin_clients[coin]
+            if cc["connection_type"] == "light":
+                return light_interface(parent, cc, self.chain, self)
+            return parent(cc, self.chain, self)
+
         if coin == Coins.PART:
             interface = PARTInterface(self.coin_clients[coin], self.chain, self)
             self.coin_clients[coin]["interface_anon"] = PARTInterfaceAnon(
@@ -1457,19 +1464,19 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         elif coin == Coins.BCH:
             from .interface.bch.bch import BCHInterface
 
-            return BCHInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(BCHInterface)
         elif coin == Coins.DOGE:
             from .interface.doge.doge import DOGEInterface
 
-            return DOGEInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(DOGEInterface)
         elif coin == Coins.DCR:
             from .interface.dcr.dcr import DCRInterface
 
-            return DCRInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(DCRInterface)
         elif coin == Coins.NMC:
             from .interface.nmc.nmc import NMCInterface
 
-            return NMCInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(NMCInterface)
         elif coin == Coins.XMR:
             from .interface.xmr.xmr import XMRInterface
 
@@ -1481,15 +1488,15 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         elif coin == Coins.PIVX:
             from .interface.pivx.pivx import PIVXInterface
 
-            return PIVXInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(PIVXInterface)
         elif coin == Coins.DASH:
             from .interface.dash.dash import DASHInterface
 
-            return DASHInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(DASHInterface)
         elif coin == Coins.FIRO:
             from .interface.firo.firo import FIROInterface
 
-            return FIROInterface(self.coin_clients[coin], self.chain, self)
+            return wallet(FIROInterface)
         elif coin == Coins.ETH:
             from .interface.eth.eth import ETHInterface
 
@@ -1582,7 +1589,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 raise ValueError("Error, terminating")
 
     def createCoinInterface(self, coin):
-        if self.coin_clients[coin]["connection_type"] in ("rpc", "electrum", "web3"):
+        if self.coin_clients[coin]["connection_type"] in ("rpc", "electrum", "web3", "light"):
             self.coin_clients[coin]["interface"] = self.createInterface(coin)
         elif self.coin_clients[coin]["connection_type"] == "passthrough":
             self.coin_clients[coin]["interface"] = self.createPassthroughInterface(coin)
@@ -1723,6 +1730,15 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             elif self.coin_clients[c]["connection_type"] == "electrum":
                 ci = self.ci(c)
                 self.log.info(f"{ci.coin_name()} using Electrum light wallet mode")
+
+            elif self.coin_clients[c]["connection_type"] == "light":
+                ci = self.ci(c)
+                if not isinstance(ci, LightSwap):
+                    raise ValueError("Unsupported light wallet")
+                self.coin_clients[c]["core_version"] = ci.getDaemonVersion()
+                t = threading.Thread(target=threadPollChainState, args=(self, c))
+                self.threads.append(t)
+                t.start()
 
             elif self.coin_clients[c]["connection_type"] == "web3":
                 ci = self.ci(c)
@@ -2095,7 +2111,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     raise ValueError(
                         f'{ci.coin_name()} has an unexpected wallet seed and "restrict_unknown_seed_wallets" is enabled.'
                     )
-            if self.coin_clients[c]["connection_type"] not in ("rpc", "electrum"):
+            if self.coin_clients[c]["connection_type"] not in ("rpc", "electrum", "light"):
                 continue
             if c in self.xmr_based_coins:
                 ci.ensureWalletSynced()
@@ -2243,7 +2259,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
     def isBaseCoinActive(self, c) -> bool:
         if c not in chainparams:
             return False
-        if self.coin_clients[c]["connection_type"] in ("rpc", "electrum", "web3"):
+        if self.coin_clients[c]["connection_type"] in ("rpc", "electrum", "web3", "light"):
             return True
         return False
 
@@ -3948,6 +3964,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             for coin_type in (Coins(offer.coin_from), Coins(offer.coin_to)):
                 try:
                     ci = self.ci(coin_type)
+                    if isinstance(ci, LightSwap):
+                        ci.releaseFunding(bid.bid_id, use_cursor)
+                        continue
                     wm = (
                         ci.getWalletManager()
                         if hasattr(ci, "getWalletManager")
@@ -3978,7 +3997,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 if we_are_leader and len(rows) > 0:
                     xmr_swap_a_lock_tx = rows[0][0]
                     try:
-                        ci_leader.unlockInputs(xmr_swap_a_lock_tx, cursor=use_cursor)
+                        if not isinstance(ci_leader, LightSwap):
+                            ci_leader.unlockInputs(xmr_swap_a_lock_tx, cursor=use_cursor)
                     except Exception as e:
                         self.log.warning(f"unlockInputs failed {e}")
 
@@ -4111,6 +4131,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
         for coin in (coin_from, coin_to):
             require_public_wallet(coin)
+            client = getattr(self, "coin_clients", {}).get(coin, {})
+            if client.get("connection_type") == "light" and (
+                Coins.BTCB2 not in (coin_from, coin_to) or swap_type != SwapTypes.XMR_SWAP
+            ):
+                raise ValueError("Light wallets require an XBT adaptor swap")
             if coin in self.balance_only_coins:
                 raise ValueError(f"Invalid coin: {coin.name}")
 
@@ -4638,6 +4663,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 )
             elif swap_type == SwapTypes.EVM_XMR_SWAP:
                 # The follower's lock is a plain send to the joint address
+                ci.ensureFunds(ensure_balance + estimated_fee)
+            elif isinstance(ci, LightSwap):
                 ci.ensureFunds(ensure_balance + estimated_fee)
             elif ci.useBackend():
                 self.log.debug(
@@ -5697,6 +5724,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
     def checkWalletSeed(self, c) -> bool:
         ci = self.ci(c)
+        if isinstance(ci, LightSwap):
+            return ci.checkLightSeed()
         if c == Coins.PART:
             ci.setWalletSeedWarning(
                 False
@@ -5911,7 +5940,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             f"getProofOfFunds {ci.coin_name()} {ci.format_amount(amount_for)}"
         )
 
-        if self.coin_clients[coin_type]["connection_type"] not in ("rpc", "electrum"):
+        if self.coin_clients[coin_type]["connection_type"] not in ("rpc", "electrum", "light"):
             return (None, None, None)
 
         return ci.getProofOfFunds(amount_for, extra_commit_bytes)
@@ -8041,7 +8070,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             if funded_a_lock_tx is not None:
                 # a_lock_tx was not saved, nothing else will unlock these
                 try:
-                    ci_from.unlockInputs(funded_a_lock_tx, cursor=use_cursor)
+                    if isinstance(ci_from, LightSwap):
+                        ci_from.releaseFunding(bid_id, use_cursor)
+                    else:
+                        ci_from.unlockInputs(funded_a_lock_tx, cursor=use_cursor)
                 except Exception as e:
                     self.log.warning(f"unlockInputs failed {e}")
             raise
@@ -12069,7 +12101,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             if len(c["watched_outputs"]) < 1 and len(c["watched_scripts"]) < 1:
                 continue
 
-            if c.get("connection_type") == "electrum":
+            if c.get("connection_type") == "electrum" or isinstance(self.ci(k), LightSwap):
                 if k not in self._electrum_spend_check_futures:
                     self._electrum_spend_check_futures[k] = self.thread_pool.submit(
                         self._fetchSpendsElectrum,
@@ -12354,6 +12386,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                         self.log.debug(
                             f"Waiting for spend of {o.txid_hex}:{o.vout} to confirm: {self.logIDT(spend_info['txid'])}"
                         )
+                        continue
+                    if isinstance(ci, LightSwap):
+                        results["outputs"].append((o, spend_info, {"txid": spend_info["txid"], "hex": spend_info["hex"]}))
                         continue
                     raw_tx = ci.getBackend().getTransactionRaw(spend_info["txid"])
                     if raw_tx:
@@ -15249,7 +15284,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         for recorded_id in recorded["bids"]:
             self.clearStringKV(f"b_lock_tx:{recorded_id}", cursor)
         try:
-            ci_to.unlockInputs(bytes.fromhex(recorded["tx"]), cursor)
+            if isinstance(ci_to, LightSwap):
+                ci_to.releaseFunding(bid_id, cursor)
+            else:
+                ci_to.unlockInputs(bytes.fromhex(recorded["tx"]), cursor)
         except Exception as e:
             self.log.warning(
                 f"Unlocking the inputs of the dropped coin B lock tx for bid {self.log.id(bid_id)} failed: {e}"
@@ -19196,27 +19234,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     for field in ("mweb_in_plain", "mweb_in_plain_pending"):
                         if field in walletinfo:
                             rv[field] = walletinfo[field]
-            elif coin == Coins.FIRO:
-                try:
-                    rv["spark_address"] = self.getCachedStealthAddressForCoin(
-                        Coins.FIRO
-                    )
-                except Exception as e:
-                    self.log.warning(
-                        f"getCachedStealthAddressForCoin for {ci.coin_name()} failed with: {e}."
-                    )
-                rv["spark_balance"] = (
-                    0
-                    if walletinfo["spark_balance"] == 0
-                    else ci.format_amount(walletinfo["spark_balance"])
-                )
-                spark_pending_int = (
-                    walletinfo["spark_unconfirmed"] + walletinfo["spark_immature"]
-                )
-                rv["spark_pending"] = (
-                    0 if spark_pending_int == 0 else ci.format_amount(spark_pending_int)
-                )
-            elif coin == Coins.FIRO:
+            elif coin == Coins.FIRO and not isinstance(ci, LightSwap):
                 try:
                     rv["spark_address"] = self.getCachedStealthAddressForCoin(
                         Coins.FIRO
@@ -19386,7 +19404,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             if c not in chainparams:
                 continue
             cc = self.coin_clients[c]
-            if cc["connection_type"] in ("rpc", "electrum", "web3"):
+            if cc["connection_type"] in ("rpc", "electrum", "web3", "light"):
                 if (
                     not force_update
                     and now - cc.get("last_updated_wallet_info", 0)

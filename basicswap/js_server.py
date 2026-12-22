@@ -2208,8 +2208,8 @@ def js_wallettransactions(self, url_split, post_string, is_json) -> bytes:
 
         swap_txids = get_swap_txids(swap_client)
 
-        is_electrum = getattr(ci, "_connection_type", "rpc") == "electrum"
-        if is_electrum and hasattr(ci, "getWalletTransactionsPage"):
+        indexed = getattr(ci, "_connection_type", "rpc") in ("electrum", "light")
+        if indexed and hasattr(ci, "getWalletTransactionsPage"):
             if tx_filter in class_filters:
                 raw_txs, total_transactions = [], 0
             else:

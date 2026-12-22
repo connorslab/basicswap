@@ -61,8 +61,8 @@
         {% if not w.name.startswith(w.symbol) %}
         <span class="inline-block font-medium text-xs text-gray-500 dark:text-white">({{ w.symbol }})</span>
         {% endif %}
-        {% if w.connection_type == 'electrum' %}
-        <span class="inline-block py-1 px-2 rounded-full bg-yellow-100 text-xs text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300">Light Wallet (Electrum)</span>
+        {% if w.connection_type in ('electrum', 'light') %}
+        <span class="inline-block py-1 px-2 rounded-full bg-yellow-100 text-xs text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300">Light Wallet{% if w.connection_type == 'electrum' %} (Electrum){% endif %}</span>
         {% else %}
         <span class="inline-block py-1 px-2 rounded-full bg-green-100 text-xs text-green-700 dark:bg-green-900 dark:text-green-300">Full Node</span>
         {% endif %}
@@ -161,7 +161,7 @@
        {% endif %}
        {% endif %}
        {# / LTC #}
-       {% if w.cid == '13' %} {# FIRO #}
+       {% if w.cid == '13' and w.connection_type != 'light' %} {# FIRO #}
        <div class="flex mb-2 justify-between items-center">
         <h4 class="text-xs font-medium dark:text-white">Spark Balance:</h4>
         <span class="bold inline-block py-1 px-2 rounded-full bg-blue-100 text-xs text-black-500 dark:bg-gray-500 dark:text-gray-200 coinname-value" data-coinname="{{ w.name }}" data-balance-type="spark_balance">{{ w.spark_balance }} {{ w.symbol }}</span>

@@ -166,3 +166,24 @@ def test_no_symlinked_settings_dir(tmp_path):
     root.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="Invalid RPC directory"):
         load_rpc(Coins.DOGE, root)
+
+
+@pytest.mark.parametrize("coin", [Coins[t] for t in GENESIS])
+def test_spent_claim_inclusion(coin):
+    node = ChainRPC(coin, "https://node.example.org:443")
+    txid = b"x" * 32
+    block_id = "42" * 32
+    child = "43" * 32
+    data = dict(height=25, hash=block_id, tx=[txid.hex()])
+    vote = dict(hash=child, previousblockhash=block_id, votebits=1)
+    check = [child, vote] if coin == Coins.DCR else []
+    node._read = Mock(side_effect=[block_id, data, *check, block_id])
+    assert node.confirms_transaction(txid, 25)
+    assert node._read.call_args_list[1].args == ("getblock", [block_id])
+    node._read = Mock(side_effect=[block_id, data, *check, child])
+    assert not node.confirms_transaction(txid, 25)
+    node._read = Mock(side_effect=[block_id, dict(data, tx=[], stx=[txid.hex()])])
+    assert not node.confirms_transaction(txid, 25)
+    if coin == Coins.DCR:
+        node._read = Mock(side_effect=[block_id, data, child, dict(vote, votebits=0)])
+        assert not node.confirms_transaction(txid, 25)

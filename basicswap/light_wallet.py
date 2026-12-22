@@ -84,7 +84,7 @@ class RewardOutput(ValueError):
     """Recognized mining or staking output excluded from transparent funding."""
 
 
-def read_output(ci, parent, txid, vout):
+def read_output(ci, parent, txid, vout, *, contract=False):
     """Obtain the script and amount from the referenced raw transaction."""
     if type(txid) is not bytes or len(txid) != 32 or not parent:
         raise ValueError("Missing parent transaction")
@@ -104,6 +104,13 @@ def read_output(ci, parent, txid, vout):
         if out.version != 0:
             raise ValueError("Unknown Decred script version")
         script = bytes(out.script_pubkey)
+        if (
+            contract
+            and len(script) == 23
+            and script.startswith(b"\xa9\x14")
+            and script.endswith(b"\x87")
+        ):
+            return Payment(script, _amount(out.value))
         if len(script) != 25 or script != _p2pkh(script[3:23]):
             raise ValueError("Expected plain Decred P2PKH")
         return Payment(script, _amount(out.value))
@@ -606,6 +613,13 @@ def check_lock(ci, sources, public_key, amount, txid, vout):
             return check_lock(ci, peers, public_key, amount, txid, vout)
     expected = Payment(bytes(ci.getPkDest(public_key)), _amount(amount))
     address = ci.encodeSharedAddress(None, public_key)
+    return check_output(ci, sources, address, expected, txid, vout)
+
+
+def check_output(ci, sources, address, expected, txid, vout):
+    if ci._network != "mainnet" or ci.coin_type() not in COIN_TYPES:
+        raise ValueError("Wrong output network")
+    amount = _amount(expected.value)
     sources = tuple(sources)
     if (
         len(sources) < 2
@@ -632,7 +646,10 @@ def check_lock(ci, sources, public_key, amount, txid, vout):
             raise TemporaryError("Unconfirmed or missing lock")
         row = matches[0]
         parent = source.parent(row)
-        if row.value != amount or read_output(ci, parent, txid, vout) != expected:
+        if (
+            row.value != amount
+            or read_output(ci, parent, txid, vout, contract=True) != expected
+        ):
             raise ValueError("Wrong lock output")
         current = LockObservation(
             txid, vout, row.height, height - row.height + 1, parent

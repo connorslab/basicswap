@@ -422,7 +422,10 @@ def page_wallet(self, url_split, post_string):
                     page_data["wd_type_to_" + cid] = type_to
                 except Exception as e:  # noqa: F841
                     err_messages.append("Missing type")
-            elif coin_id in (Coins.LTC, Coins.FIRO):
+            elif (
+                coin_id in (Coins.LTC, Coins.FIRO)
+                and swap_client.coin_clients[coin_id].get("connection_type") != "light"
+            ):
                 try:
                     type_from = form_data[bytes("withdraw_type_from_" + cid, "utf-8")][
                         0
@@ -451,7 +454,10 @@ def page_wallet(self, url_split, post_string):
                                 value, ticker, type_from, type_to, address, txid
                             )
                         )
-                    elif coin_id in (Coins.LTC, Coins.FIRO):
+                    elif (
+                        coin_id in (Coins.LTC, Coins.FIRO)
+                        and swap_client.coin_clients[coin_id].get("connection_type") != "light"
+                    ):
                         txid = swap_client.withdrawCoinExtended(
                             coin_id, type_from, value, address, subfee
                         )
@@ -526,12 +532,12 @@ def page_wallet(self, url_split, post_string):
                 if swap_client.debug_logs:
                     swap_client.log.error(traceback.format_exc())
 
-    is_electrum_mode = (
-        swap_client.coin_clients.get(coin_id, {}).get("connection_type") == "electrum"
+    indexed = (
+        swap_client.coin_clients.get(coin_id, {}).get("connection_type") in ("electrum", "light")
     )
 
     swap_client.updateWalletsInfo(
-        force_refresh, only_coin=coin_id, wait_for_complete=not is_electrum_mode
+        force_refresh, only_coin=coin_id, wait_for_complete=not indexed
     )
     wallets = swap_client.getCachedWalletsInfo({"coin_id": coin_id})
     wallet_data = {}
@@ -660,7 +666,7 @@ def page_wallet(self, url_split, post_string):
         try:
             ci = swap_client.ci(coin_id)
             is_electrum_mode = getattr(ci, "_connection_type", "rpc") == "electrum"
-            if not is_electrum_mode:
+            if not is_electrum_mode and wallet_data.get("connection_type") != "light":
                 count = tx_filters.get("limit", 30)
                 skip = tx_filters.get("offset", 0)
 

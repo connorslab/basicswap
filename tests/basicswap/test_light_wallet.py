@@ -593,3 +593,276 @@ def test_proof_of_funds(wallet):
         peer.getUTXOBalance.assert_called_once_with(wallet.address(item.path))
     with pytest.raises(ValueError, match="signature invalid"):
         ci.verifyProofOfFunds(address, signature, points, bytes(32))
+
+
+def light_interface(wallet):
+    from basicswap.light_swap import LightSwap
+
+    parent = type(wallet.ci)
+    cls = type("Fixture", (LightSwap, parent), {})
+    ci = cls.__new__(cls)
+    ci._network = "mainnet"
+    ci._use_segwit = ci.coin_type() == Coins.NMC
+    ci._sc = Mock(_is_locked=False, _is_encrypted=True)
+    ci._sc.getChainClientSettings.return_value = {}
+    ci._high_feerate = 100000000
+    ci._sc.ci.return_value = ci
+    ci._sc.getWalletKey.return_value = bytes(range(32))
+    ci.blocks_confirmed = 6
+    ci.rpc = ci.rpc_wallet = wallet.ci.rpc
+    return ci
+
+
+def test_swap_interface(wallet):
+    from contextlib import nullcontext
+
+    ci = light_interface(wallet)
+    peers = [Mock(host=host, coin=ci.coin_type()) for host in ("one", "two")]
+    ci._sources = lambda: nullcontext(peers)
+    funding, raw = payment(wallet, Path(0, 1), 5000000)
+    for peer in peers:
+        peer.tip.return_value = 104
+        peer.anchor.return_value = bytes(32)
+        peer.activity.return_value = (
+            True,
+            [Output(funding.txid, 0, funding.value, 99)],
+        )
+        peer.parent.return_value = raw
+        peer.estimate.return_value = "0.0001"
+        peer.relay_fee.return_value = 0.00001
+    assert ci.get_fee_rate() == (0.0001, "light")
+    peers[0].estimate.return_value = -1
+    expected = 0.0001 if ci.coin_type() in (Coins.DCR, Coins.PIVX) else 0.00001
+    assert ci.get_fee_rate() == (expected, "min_relay_fee")
+    for bad in ("-2", None, "Infinity", "10", "NaN"):
+        peers[0].estimate.return_value = bad
+        with pytest.raises(TemporaryError):
+            ci.get_fee_rate()
+    assert ci.getChainHeight() == 104
+    for peer in peers:
+        peer.block_info.side_effect = lambda h: (
+            bytes(32),
+            1000 + h if h != 96 else 5000,
+        )
+    assert ci._getMedianTimePastAtHeight(104) == 1100
+    peers[1].block_info.side_effect = lambda h: (bytes(32), 1001 + h)
+    with pytest.raises(TemporaryError):
+        ci._getMedianTimePastAtHeight(104)
+    info = ci.findTxB(
+        None, ci.getPubkey(wallet._key(funding.path)), funding.value, 0, 0, True
+    )
+    assert info["depth"] == 6 and info["txid"] == funding.txid.hex()
+    for peer in peers:
+        peer.raw.return_value = raw
+        peer.inclusion.return_value = 99
+    assert ci.findConfirmedTxnByHash(funding.txid.hex())["height"] == 99
+    assert ci.isWalletTransaction(raw)
+    for height in (None, 0, -1, 100, 98):
+        peers[1].inclusion.return_value = height
+        assert ci.findConfirmedTxnByHash(funding.txid.hex()) is None
+    peers[0].inclusion.return_value = peers[1].inclusion.return_value = None
+    assert not ci.isWalletTransaction(raw)
+    with pytest.raises(TemporaryError):
+        ci.getWalletTransaction(bytes(32))
+    peers[0].submit.return_value = bytes(32)
+    with pytest.raises(TemporaryError):
+        ci.publishTx(raw)
+    peers[0].submit.return_value = funding.txid
+    assert ci.publishTx(raw) == funding.txid.hex()
+    peers[1].submit.assert_not_called()
+    peers[1].anchor.return_value = bytes([1]) * 32
+    with pytest.raises(TemporaryError):
+        ci.getChainHeight()
+
+
+@pytest.mark.parametrize("subfee", [True, False])
+def test_light_send(wallet, subfee):
+    from contextlib import nullcontext
+
+    ci = light_interface(wallet)
+    ci.checkLightSeed = lambda: True
+    ci._sc._db_lock_held.return_value = False
+    ci._local = lambda: nullcontext(wallet)
+    ci._sources = lambda: nullcontext([])
+    ci.get_fee_rate = lambda: (0.001, "test")
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE kv_int(key TEXT PRIMARY KEY,value INTEGER);
+        CREATE TABLE kv_string(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE wallet_locked_utxos(coin_type INTEGER,txid TEXT,vout INTEGER,value INTEGER,address TEXT,bid_id BLOB,locked_at INTEGER,expires_at INTEGER,UNIQUE(coin_type,txid,vout));
+    """)
+    cur = db.cursor()
+    cur.execute("BEGIN")
+    ci._journal = lambda: nullcontext(cur)
+    funding, raw = payment(wallet, Path(0, 0), 500000000)
+    ci._scan = lambda w, s: ([funding], 0)
+    ci._sources = lambda: nullcontext([object()])
+    wallet.verify_funding = lambda *a, **kw: {funding.txid: raw}
+    dest = wallet.address(Path(0, 1))
+    assert ci.isValidAddress(dest)
+    assert not ci.isValidAddress(dest[:-1] + "!")
+    observed = []
+
+    def publish(tx):
+        observed.append(tx)
+        raise TemporaryError("Unknown broadcast outcome")
+
+    ci.publishTx = publish
+    with pytest.raises(TemporaryError, match="Unknown broadcast"):
+        ci.withdrawCoin("2.0", dest, subfee)
+    txid = ci.getTxid(observed[0])
+    row = cur.execute(
+        "SELECT value FROM kv_string WHERE key LIKE 'light_send_v1:%'"
+    ).fetchone()
+    assert bytes.fromhex(row[0]) == observed[0]
+    output = read_output(ci, observed[0], txid, 0)
+    assert output.script == wallet.script(Path(0, 1))
+    assert output.value < 200000000 if subfee else output.value == 200000000
+    ci.releaseFunding(bytes(28), cur)
+    assert cur.execute("SELECT bid_id FROM wallet_locked_utxos").fetchone() == (
+        txid[:28],
+    )
+
+
+def test_light_watcher(wallet):
+    from contextlib import nullcontext
+
+    ci = light_interface(wallet)
+    peers = [Mock(host=host, coin=ci.coin_type()) for host in ("one", "two")]
+    ci._sources = lambda: nullcontext(peers)
+    p = Path(0, 1)
+    payment_in, parent = payment(wallet, p, 50000000)
+    signed = wallet.spend(
+        [payment_in],
+        [Payment(wallet.script(Path(0, 2)), 49990000)],
+        {payment_in.txid: parent},
+        fee=10000,
+    )
+    spend = ci.getTxid(signed)
+    out = Output(payment_in.txid, 0, payment_in.value, 99)
+    for peer in peers:
+        peer.tip.return_value = 104
+        peer.block_info.return_value = (bytes(32), 1234567)
+        peer.anchor.return_value = bytes(32)
+        peer.activity.return_value = (True, [out])
+        peer.history.return_value = [payment_in.txid, spend]
+        peer.raw.side_effect = {payment_in.txid: parent, spend: signed}.__getitem__
+        peer.parent.side_effect = lambda row: (
+            parent if row.txid == payment_in.txid else signed
+        )
+        peer.inclusion.return_value = 104
+    assert ci.getTxOutInfo(payment_in.txid, 0)["block_height"] == 99
+    peers[0].activity.return_value = (True, [])
+    assert ci.getTxOutInfo(payment_in.txid, 0) is None
+    seen = ci.checkWatchedOutput(payment_in.txid.hex(), 0)
+    assert seen == dict(txid=spend.hex(), vin=0, height=104, hex=signed.hex())
+    for bad in (0, 103, 105, None):
+        peers[1].inclusion.return_value = bad
+        assert ci.checkWatchedOutput(payment_in.txid.hex(), 0) is None
+
+
+def test_light_pair_selection(wallet):
+    from basicswap.basicswap import BasicSwap
+    from basicswap.basicswap_util import SwapTypes
+    from basicswap.chainparams import coins_without_segwit, scriptless_coins
+
+    coin = wallet.ci.coin_type()
+
+    class Client:
+        validateSwapType = BasicSwap.validateSwapType
+        is_reverse_ads_bid = BasicSwap.is_reverse_ads_bid
+
+    client = Client()
+    client.coin_clients = {coin: {"connection_type": "light"}}
+    client.balance_only_coins = ()
+    client.scriptless_coins = scriptless_coins
+    client.coins_without_segwit = coins_without_segwit
+    client.evm_contract_coins = (Coins.ETH, Coins.ARC)
+    for pair in ((coin, Coins.BTCB2), (Coins.BTCB2, coin)):
+        client.validateSwapType(*pair, SwapTypes.XMR_SWAP)
+        with pytest.raises(ValueError, match="XBT adaptor"):
+            client.validateSwapType(*pair, SwapTypes.SELLER_FIRST)
+    with pytest.raises(ValueError, match="XBT adaptor"):
+        client.validateSwapType(coin, Coins.BTC, SwapTypes.XMR_SWAP)
+    client.coin_clients[coin]["connection_type"] = "rpc"
+    client.validateSwapType(coin, Coins.BTC, SwapTypes.XMR_SWAP)
+
+
+def test_decred_short_history():
+    source = Explorer(Coins.DCR)
+    script = bytes.fromhex("76a914" + "ab" * 20 + "88ac")
+    addr = "D" * 34
+    funding = _unsigned(
+        Coins.DCR, [Outpoint(b"f" * 32, 1, 102000)], [Payment(script, 100000)]
+    )
+    outgoing = _unsigned(
+        Coins.DCR, [Outpoint(funding.TxHash(), 0, 100000)], [Payment(script, 90000)]
+    )
+    txs = {tx.TxHash(): tx.serialize() for tx in (funding, outgoing)}
+    info = dict(
+        addrStr=addr,
+        txApperances=1,
+        unconfirmedTxApperances=1,
+        transactions=[tx.hex() for tx in reversed(txs)],
+    )
+    source._get = Mock(return_value=info)
+    source.raw = txs.__getitem__
+    source.inclusion = Mock(return_value=0)
+    assert source.activity(addr, script) == (
+        True,
+        [Output(outgoing.TxHash(), 0, 90000, 0)],
+    )
+    source.inclusion.return_value = 86
+    assert source.activity(addr, script) == (
+        True,
+        [Output(outgoing.TxHash(), 0, 90000, 86)],
+    )
+    source.raw = Mock(return_value=funding.serialize())
+    with pytest.raises(TemporaryError, match="Wrong Decred"):
+        source.activity(addr, script)
+    info["transactions"] = [funding.TxHash().hex()] * 2
+    with pytest.raises(TemporaryError, match="Duplicate"):
+        source.activity(addr, script)
+    info["transactions"].pop()
+    with pytest.raises(TemporaryError, match="Incomplete"):
+        source.activity(addr, script)
+
+
+def test_indexed_history(wallet):
+    from contextlib import nullcontext
+
+    ci = light_interface(wallet)
+    db = sqlite3.connect(":memory:")
+    cur = db.cursor()
+    cur.execute("CREATE TABLE kv_int(key TEXT PRIMARY KEY,value INTEGER)")
+    ci._journal = lambda: nullcontext(cur)
+    ci._local = lambda: nullcontext(wallet)
+    path, addr = wallet.reserve_path(cur, 0)
+    change, change_addr = wallet.reserve_path(cur, 1)
+    deposit, raw = payment(wallet, path, 50000000)
+    outgoing = wallet.spend(
+        [deposit],
+        [
+            Payment(wallet.script(change), 10000000),
+            Payment(wallet.script(Path(0, 8)), 39990000),
+        ],
+        {deposit.txid: raw},
+        fee=10000,
+    )
+    spend = ci.getTxid(outgoing)
+    index = Mock()
+    ci._sources = lambda: nullcontext((index,))
+    index.tip.return_value = 106
+    index.block_info.return_value = (b"a" * 32, 123456)
+    index.raw.side_effect = {spend: outgoing, deposit.txid: raw}.__getitem__
+    index.history.side_effect = lambda a, unused: (
+        {spend: 0, deposit.txid: 100} if a == addr else {spend: 0}
+    )
+    rows, total = ci.getWalletTransactionsPage(1, 0)
+    assert total == 2
+    assert rows[0]["category"] == "send" and rows[0]["amount"] == 0.4
+    assert rows[0]["confirmations"] == 0
+    rows, total = ci.getWalletTransactionsPage(10, 0, {deposit.txid.hex()})
+    assert total == 1 and rows[0]["category"] == "receive"
+    assert rows[0]["amount"] == 0.5 and rows[0]["confirmations"] == 7
+    db.close()

@@ -203,7 +203,7 @@
                           </td>
                         </tr>
                         {% endif %}
-                        {% elif w.cid == '13' %} {# FIRO #}
+                        {% elif w.cid == '13' and w.connection_type != 'light' %} {# FIRO #}
                         <tr class="opacity-100 text-gray-500 dark:text-gray-100 hover:bg-coolGray-200 dark:hover:bg-gray-600">
                           <td class="py-3 px-6 bold"> <span class="inline-flex align-middle items-center justify-center w-9 h-10 bg-white-50 rounded"> <img class="h-7" src="/static/images/coins/{{ w.name }}.png" alt="{{ w.name }} Spark"> </span>Spark Balance: </td>
                           <td class="py-3 px-6 bold">
@@ -214,7 +214,7 @@
                             {% endif %}
                           </td>
                         </tr>
-                        {% elif w.cid == '13' %} {# FIRO #}
+                        {% elif w.cid == '13' and w.connection_type != 'light' %} {# FIRO #}
                         <tr class="opacity-100 text-gray-500 dark:text-gray-100 hover:bg-coolGray-200 dark:hover:bg-gray-600">
                           <td class="py-3 px-6 bold"> <span class="inline-flex align-middle items-center justify-center w-9 h-10 bg-white-50 rounded"> <img class="h-7" src="/static/images/coins/{{ w.name }}.png" alt="{{ w.name }} Spark"> </span>Spark Balance: </td>
                           <td class="py-3 px-6 bold">
@@ -246,8 +246,8 @@
                         <tr class="opacity-100 text-gray-500 dark:text-gray-100 hover:bg-coolGray-200 dark:hover:bg-gray-600">
                           <td class="py-3 px-6 bold">Wallet Mode:</td>
                           <td class="py-3 px-6">
-                            {% if w.connection_type == 'electrum' %}
-                            <span class="inline-block py-1 px-2 rounded-full bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300">Light Wallet (Electrum)</span>
+                            {% if w.connection_type in ('electrum', 'light') %}
+                            <span class="inline-block py-1 px-2 rounded-full bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300">Light Wallet{% if w.connection_type == 'electrum' %} (Electrum){% endif %}</span>
                             {% else %}
                             <span class="inline-block py-1 px-2 rounded-full bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300">Full Node</span>
                             {% endif %}
@@ -451,7 +451,7 @@
                           </div>
                         </div>
                       </div>
-                     {% if w.cid in '1, 3, 6, 9, 13' %}
+                     {% if w.cid in ('1','3','6','9','13') and w.connection_type != 'light' %}
                      {# PART | LTC | XMR | WOW | FIRO #}
                       <div class="w-full md:w-1/2 p-3 flex justify-center items-center">
                         <div class="h-full">
@@ -501,7 +501,7 @@
                               </div>
                               {% endif %}
                               {# / LTC #}
-                              {% elif w.cid == '13' %}
+                              {% elif w.cid == '13' and w.connection_type != 'light' %}
                              {# FIRO #}
                                   <div id="qrcode-spark" class="qrcode" data-qrcode data-address="{{ w.spark_address }}"> </div>
                                 </div>
@@ -580,7 +580,7 @@
             {% endif %}
            </td>
           </tr>
-          {% elif w.cid == '13' %}
+          {% elif w.cid == '13' and w.connection_type != 'light' %}
           {# FIRO #}
           <tr class="opacity-100 text-gray-500 dark:text-gray-100">
            <td class="py-4 pl-6 bold w-1/4"> <span class="inline-flex align-middle items-center justify-center w-9 h-10 bg-white-50 rounded"> <img class="h-7" src="/static/images/coins/{{ w.name }}.png" alt="{{ w.name }}"> </span>Spark Balance: </td>
@@ -589,7 +589,7 @@
             (<span class="usd-value"></span>)
            </td>
           </tr>
-          {% elif w.cid == '13' %}
+          {% elif w.cid == '13' and w.connection_type != 'light' %}
           {# FIRO #}
           <tr class="opacity-100 text-gray-500 dark:text-gray-100">
            <td class="py-4 pl-6 bold w-1/4"> <span class="inline-flex align-middle items-center justify-center w-9 h-10 bg-white-50 rounded"> <img class="h-7" src="/static/images/coins/{{ w.name }}.png" alt="{{ w.name }}"> </span>Spark Balance: </td>
@@ -689,7 +689,7 @@
 
 {# / LTC #}
 
-{% elif w.cid == '13' %}
+{% elif w.cid == '13' and w.connection_type != 'light' %}
 {# FIRO #}
 <button type="button" class="hidden md:block py-1 px-2 bg-blue-500 text-white text-lg lg:text-sm rounded-md focus:outline-none" onclick="setAmount(0.25, '{{ w.balance }}', {{ w.cid }}, '{{ w.spark_balance }}')">25%</button>
 <button type="button" class="hidden md:block ml-2 py-1 px-2 bg-blue-500 text-white text-lg lg:text-sm rounded-md focus:outline-none" onclick="setAmount(0.5, '{{ w.balance }}', {{ w.cid }}, '{{ w.spark_balance }}')">50%</button>
@@ -762,7 +762,7 @@
             </div>
            </td>
           </tr>
-          {% elif w.cid == '13' %} {# FIRO #}
+          {% elif w.cid == '13' and w.connection_type != 'light' %} {# FIRO #}
           <tr class="opacity-100 text-gray-500 dark:text-gray-100">
            <td class="py-3 px-6 bold">Type From:</td>
            <td class="py-3 px-6">
@@ -815,7 +815,7 @@
                     <div class="w-full md:w-auto p-1.5 mx-1"> <button type="submit" class="flex flex-wrap justify-center w-full px-4 py-2.5 bg-blue-500 hover:bg-blue-600 font-medium text-lg lg:text-sm text-white border border-blue-500 rounded-md shadow-button focus:ring-0 focus:outline-none" name="estfee_{{ w.cid }}" value="Estimate Fee">Estimate {{ w.symbol }} Fee </button> </div>
                     {# / XMR | WOW #}
                     {% elif w.show_utxo_groups %}
-                    {% elif is_electrum_mode %}
+                    {% elif is_electrum_mode or w.connection_type == 'light' %}
                     {# Hide UTXO Groups button in electrum/lite wallet mode #}
                     {% else %}
                     <div class="w-full md:w-auto p-1.5 mx-1"> <button type="submit" class="flex flex-wrap justify-center w-full px-4 py-2.5 bg-blue-500 hover:bg-blue-600 font-medium text-lg lg:text-sm text-white border border-blue-500 rounded-md shadow-button focus:ring-0 focus:outline-none" id="showutxogroups" name="showutxogroups" value="Show UTXO Groups"> {{ utxo_groups_svg | safe }} Show UTXO Groups </button> </div>
@@ -933,7 +933,7 @@
                   <button type="button" data-tx-filter="blind" class="tx-tab py-1.5 px-4 text-sm font-medium rounded-md focus:outline-none focus:ring-0 bg-white text-gray-600 border border-gray-200 dark:bg-gray-600 dark:text-gray-200 dark:border-gray-500">Blind</button>
                   <button type="button" data-tx-filter="anon" class="tx-tab py-1.5 px-4 text-sm font-medium rounded-md focus:outline-none focus:ring-0 bg-white text-gray-600 border border-gray-200 dark:bg-gray-600 dark:text-gray-200 dark:border-gray-500">Anon</button>
                   {% endif %}
-                  {% if w.cid == '13' %}
+                  {% if w.cid == '13' and w.connection_type != 'light' %}
                   <button type="button" data-tx-filter="spark" class="tx-tab py-1.5 px-4 text-sm font-medium rounded-md focus:outline-none focus:ring-0 bg-white text-gray-600 border border-gray-200 dark:bg-gray-600 dark:text-gray-200 dark:border-gray-500">Spark</button>
                   {% endif %}
                   <button type="button" data-tx-filter="swaps" class="tx-tab py-1.5 px-4 text-sm font-medium rounded-md focus:outline-none focus:ring-0 bg-white text-gray-600 border border-gray-200 dark:bg-gray-600 dark:text-gray-200 dark:border-gray-500">Swaps</button>

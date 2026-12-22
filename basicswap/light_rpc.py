@@ -87,6 +87,7 @@ class ChainRPC:
         if method not in (
             "getblockhash",
             "getblockcount",
+            "getblock",
             "getblockheader",
             "gettxout",
         ):
@@ -99,8 +100,9 @@ class ChainRPC:
             body = json.dumps(dict(jsonrpc="1.0", id=1, method=method, params=params))
             conn.request("POST", "/", body, headers)
             response = conn.getresponse()
-            raw = response.read(262145)
-            if response.status != 200 or len(raw) > 262144:
+            limit = 4_000_000 if method == "getblock" else 262144
+            raw = response.read(limit + 1)
+            if response.status != 200 or len(raw) > limit:
                 raise TemporaryError("Node RPC request failed")
             reply = json.loads(raw, parse_float=Decimal)
             if (
@@ -135,6 +137,35 @@ class ChainRPC:
         if self.coin in (Coins.NMC, Coins.DOGE):
             header = header[:80]
         return hashlib.sha256(header).digest()
+
+    def block_info(self, height):
+        block = _txid(self._read("getblockhash", [_integer(height, 1)]))
+        data = self._read("getblockheader", [block.hex(), True])
+        if data["height"] != height or _txid(data["hash"]) != block:
+            raise TemporaryError("Unexpected block header")
+        return block, _integer(data["time"], 1)
+
+    def confirms_transaction(self, txid, height):
+        # A refund or claim may already have been spent at restart. Check its
+        # block's transaction IDs without a wallet or a full transaction index.
+        height = _integer(height, 1)
+        block_id = _txid(self._read("getblockhash", [height]))
+        block = self._read("getblock", [block_id.hex()])
+        if _integer(block["height"], 1) != height or _txid(block["hash"]) != block_id:
+            raise TemporaryError("Unexpected RPC block")
+        if not isinstance(block["tx"], list) or txid.hex() not in block["tx"]:
+            return False
+        if self.coin == Coins.DCR:
+            # The following block votes on the regular transaction tree.
+            child = _txid(self._read("getblockhash", [height + 1]))
+            data = self._read("getblockheader", [child.hex(), True])
+            if (
+                _txid(data["hash"]) != child
+                or _txid(data["previousblockhash"]) != block_id
+                or not (_integer(data["votebits"]) & 1)
+            ):
+                return False
+        return _txid(self._read("getblockhash", [height])) == block_id
 
     def lookup(self, txid, vout, script):
         if (

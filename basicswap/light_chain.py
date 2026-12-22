@@ -1,6 +1,6 @@
 # Copyright (c) 2026 The Basicswap developers
 # Distributed under the MIT software license, see the accompanying file LICENSE.
-"""Read-only mainnet sources for transparent light wallets.
+"""Public mainnet sources for transparent light wallets.
 
 Endpoint attestations are suitable for discovery. Even a valid inclusion branch
 against a server header is not an independent chain or settlement check.
@@ -107,7 +107,7 @@ class PublicElectrum:
             raise TemporaryError("Incomplete tip")
         return _integer(tip["height"], 1)
 
-    def anchor(self, height):
+    def header(self, height):
         raw = bytes.fromhex(
             self._peer.call("blockchain.block.header", [_integer(height, 1)])
         )
@@ -116,7 +116,17 @@ class PublicElectrum:
         if self.coin in (Coins.NMC, Coins.DOGE):
             # AuxPoW proofs can have different encodings for the same header.
             raw = raw[:80]
-        return hashlib.sha256(raw).digest()
+        return raw
+
+    def anchor(self, height):
+        return hashlib.sha256(self.header(height)).digest()
+
+    def block_info(self, height):
+        header = self.header(height)
+        block_id = None
+        if self.coin != Coins.DASH:
+            block_id = hashlib.sha256(hashlib.sha256(header).digest()).digest()[::-1]
+        return block_id, int.from_bytes(header[68:72], "little")
 
     def activity(self, address, script):
         key = hashlib.sha256(script).digest()[::-1].hex()
@@ -137,11 +147,37 @@ class PublicElectrum:
             result.append(output)
         return bool(known), result
 
+    def raw(self, txid):
+        return bytes.fromhex(
+            self._peer.call("blockchain.transaction.get", [txid.hex(), False])
+        )
+
+    def history(self, address, script):
+        key = hashlib.sha256(script).digest()[::-1].hex()
+        rows = self._peer.call("blockchain.scripthash.get_history", [key])
+        if not isinstance(rows, list):
+            raise TemporaryError("Incomplete transaction history")
+        return {_txid(row["tx_hash"]): _integer(row["height"], -1) for row in rows}
+
+    def inclusion(self, txid, script):
+        return self.history(None, script).get(txid)
+
+    def relay_fee(self):
+        return self._peer.call("blockchain.relayfee", [])
+
+    def estimate(self, target):
+        return self._peer.call("blockchain.estimatefee", [target])
+
+    def submit(self, signed):
+        return _txid(
+            self._peer.call("blockchain.transaction.broadcast", [signed.hex()])
+        )
+
     def parent(self, output):
         h = output.height
         txid = output.txid.hex()
         call = self._peer.call
-        raw = bytes.fromhex(call("blockchain.transaction.get", [txid, False]))
+        raw = self.raw(output.txid)
         if h:
             proof = call("blockchain.transaction.get_merkle", [txid, h])
             header = bytes.fromhex(call("blockchain.block.header", [h]))
@@ -217,6 +253,19 @@ class Explorer:
             raise NetworkMismatch("Unexpected genesis")
         return _integer(height, 1)
 
+    def block_info(self, height):
+        h = str(_integer(height, 1))
+        if self.coin == Coins.DCR:
+            data = self._get("/api/block/" + h + "/header")
+        elif self.coin == Coins.PIVX:
+            data = self._get("/api/v2/block/" + h + "?pageSize=1")
+        else:
+            block_id = _txid(self._get("/block-index/" + h)["blockHash"])
+            data = self._get("/block/" + block_id.hex())
+        if data["height"] != height:
+            raise TemporaryError("Unexpected block height")
+        return _txid(data["hash"]), _integer(data["time"], 1)
+
     def anchor(self, height):
         h = str(_integer(height, 1))
         if self.coin == Coins.PIVX:
@@ -265,6 +314,8 @@ class Explorer:
             used = _integer(info["txApperances"]) + _integer(
                 info["unconfirmedTxApperances"]
             )
+            if self.coin == Coins.DCR and 0 < used <= 20 and script:
+                return True, self._decred_outputs(info, used, script)
             rows = self._get(path + "/utxo") if used else []
 
             def amount(row):
@@ -279,6 +330,115 @@ class Explorer:
             height = _integer(row["height"], 1) if _integer(row["confirmations"]) else 0
             result.append(Output(_txid(row["txid"]), row["vout"], amount(row), height))
         return bool(used), result
+
+    def _decred_outputs(self, info, count, script):
+        # dcrdata's /utxo can time out even for a single deposit. For short
+        # histories derive the unspent set from the complete transactions.
+        from basicswap.interface.dcr.messages import CTransaction
+
+        rows = info.get("transactions")
+        if not isinstance(rows, list) or len(rows) != count:
+            raise TemporaryError("Incomplete Decred address history")
+        keys = {_txid(key) for key in rows}
+        if len(keys) != count:
+            raise TemporaryError("Duplicate Decred transaction")
+        spent = set()
+        received = {}
+        for key in keys:
+            raw = self.raw(key)
+            tx = CTransaction()
+            tx.deserialize(raw)
+            if tx.serialize() != raw or tx.TxHash() != key:
+                raise TemporaryError("Wrong Decred transaction")
+            for vin in tx.vin:
+                point = vin.prevout
+                if point.tree == 0:
+                    spent.add((point.hash.to_bytes(32, "big"), point.n))
+            for n, output in enumerate(tx.vout):
+                if (
+                    output.version == 0
+                    and output.script_pubkey == script
+                    and output.value
+                ):
+                    received[key, n] = output.value
+        result = []
+        for (key, n), value in received.items():
+            if (key, n) not in spent:
+                height = self.inclusion(key, script)
+                result.append(Output(key, n, value, max(0, height)))
+        return result
+
+    def history(self, address, script):
+        if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{26,40}", address):
+            raise ValueError("Invalid address")
+        if self.coin == Coins.PIVX:
+            data = self._get(
+                "/api/v2/address/" + address + "?details=txids&pageSize=100"
+            )
+            if data.get("address") != address or data.get("totalPages", 1) > 1:
+                raise TemporaryError("Incomplete address history")
+            rows = data.get("txids", [])
+        else:
+            path = "/addr/" if self.coin == Coins.DASH else "/insight/api/addr/"
+            data = self._get(path + address)
+            if data.get("addrStr") != address:
+                raise TemporaryError("Unexpected address history")
+            rows = data["transactions"]
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise TemporaryError("Unexpected swap history")
+        return dict.fromkeys(_txid(row) for row in rows)
+
+    def raw(self, txid):
+        return self.parent(Output(txid, 0, 1, 0))
+
+    def inclusion(self, txid, script):
+        key = txid.hex()
+        if self.coin == Coins.PIVX:
+            data = self._get("/api/v2/tx/" + key)
+            height = data.get("blockHeight", 0)
+        elif self.coin == Coins.DASH:
+            data = self._get("/tx/" + key)
+            height = data.get("blockheight", 0)
+        else:
+            data = self._get("/api/tx/" + key)
+            height = (data.get("block") or {}).get("blockheight", 0)
+        if _txid(data["txid"]) != txid:
+            raise TemporaryError("Wrong transaction")
+        return _integer(height, -1)
+
+    def relay_fee(self):
+        # Blockbook and Insight do not expose the node's relay policy.
+        raise TemporaryError("Configure a minimum relay fee for this explorer")
+
+    def estimate(self, target):
+        if self.coin == Coins.PIVX:
+            return self._get(f"/api/v2/estimatefee/{target}")["result"]
+        path = "/insight/api" if self.coin == Coins.DCR else ""
+        return self._get(f"{path}/utils/estimatefee?nbBlocks={target}")[str(target)]
+
+    def submit(self, signed):
+        if self.coin == Coins.PIVX:
+            path = "/api/v2/sendtx/"
+            body = signed.hex()
+            mime = "text/plain"
+            field = "result"
+        else:
+            path = "/insight/api/tx/send" if self.coin == Coins.DCR else "/tx/send"
+            body = json.dumps({"rawtx": signed.hex()})
+            mime = "application/json"
+            field = "txid"
+        try:
+            self._conn.request(
+                "POST", self._prefix + path, body, {"Content-Type": mime}
+            )
+            reply = self._conn.getresponse()
+            data = reply.read(4097)
+            if reply.status != 200 or len(data) > 4096:
+                raise TemporaryError("Unexpected submission response")
+            return _txid(json.loads(data)[field])
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+            self.close()
+            raise TemporaryError("Transaction submission not confirmed") from None
 
     def parent(self, output):
         txid = output.txid.hex()
