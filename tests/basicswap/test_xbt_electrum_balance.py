@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from basicswap.basicswap import BasicSwap
+from basicswap.basicswap import BasicSwap, threadPollElectrumChainState
 from basicswap.basicswap_util import SwapTypes
 from basicswap.chainparams import Coins
 from basicswap.interface.btcb2.btcb2 import BTCB2Interface
@@ -74,6 +74,35 @@ class TestXbtElectrumBidBalance(unittest.TestCase):
         self.assertFalse(wm.getAllAddresses.call_args.kwargs["funded_only"])
         self.assertEqual(self.ci.getWalletInfo()["balance"], 0)
         self.assertNotIn("syncing", self.ci.getWalletInfo())
+
+    def test_startup_retries_without_another_block(self):
+        ci, client = self.ci, self.client
+        ci._log = client.log
+        ci._sc = client
+        ci._conf_target = 2
+        client._check_electrum_legacy_funds = False
+        client.ws_server = None
+        client.ci.return_value = ci
+        ci.ticker = Mock(return_value="BTCB2")
+        ci.getBlockchainInfo = Mock(return_value={"blocks": 100})
+        wm = ci._wallet_manager
+        wm.getAllAddresses.side_effect = [[], ["deposit"], ["deposit"]]
+        wm.getPendingTxs.return_value = []
+        ci._backend.getDetailedBalance.side_effect = [
+            TemporaryError("electrum catching up"),
+            {"deposit": {"confirmed": 0, "unconfirmed": 0}},
+        ]
+        event = Mock()
+        event.is_set.return_value = False
+        client.coin_clients = {
+            Coins.BTCB2: {"chain_height": 100, "electrum_refresh_event": event}
+        }
+        # Let three ordinary polls run. A verified zero ends the startup retries.
+        client.chainstate_delay_event.is_set.side_effect = [False] * 6 + [True]
+        threadPollElectrumChainState(client, Coins.BTCB2)
+        self.assertEqual(ci._backend.getDetailedBalance.call_count, 2)
+        self.assertEqual(wm.getAllAddresses.call_count, 3)
+        self.assertNotIn("syncing", ci.getWalletInfo())
 
     def test_reserved_and_unconfirmed_outputs(self):
         self.ci._cached_wallet_info = {"balance": 1}

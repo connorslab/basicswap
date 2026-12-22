@@ -544,7 +544,14 @@ def threadPollElectrumChainState(swap_client, coin_type):
                     subscribed = True
                 swap_client._subscribeElectrumAddresses(coin_type, backend)
 
-            if pushed or block_changed or do_reconcile:
+            # Startup can race wallet unlock or header sync. Retry on ordinary
+            # polls until the first complete XBT balance (including zero).
+            first_scan = (
+                coin_type == Coins.BTCB2
+                and getattr(ci, "_cached_wallet_info", None) is None
+                and ci.getWalletManager() is not None
+            )
+            if pushed or block_changed or do_reconcile or first_scan:
                 try:
                     ci.refreshElectrumWalletInfo(full_scan=pushed or do_reconcile)
                     checkAndNotifyBalanceChange(

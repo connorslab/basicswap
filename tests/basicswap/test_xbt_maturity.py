@@ -76,6 +76,20 @@ class TestRewardMaturity(unittest.TestCase):
         wm.isUTXOLocked.return_value = False
         wm.getPendingTxs.return_value = []
 
+    def test_incomplete_first_balance_does_not_prime_cache(self):
+        self.ci._wallet_manager.getCachedTotalBalance.return_value = 0
+        for reply in (
+            [],
+            [{}],
+            [{"confirmed": 0}],
+            [{"confirmed": 0, "unconfirmed": None}],
+        ):
+            with self.subTest(reply=reply):
+                self.backend._server.get_balance_batch.return_value = reply
+                with self.assertRaises(TemporaryError):
+                    self.ci._queryElectrumWalletInfo()
+                self.assertTrue(self.ci.getWalletInfo()["syncing"])
+
     def test_mixed_wallet_and_reorg(self):
         ci = self.ci
         for depth, available, immature in [

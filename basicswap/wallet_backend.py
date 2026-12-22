@@ -368,8 +368,14 @@ class ElectrumBackend(WalletBackend):
                 continue
 
             balances = self._server.get_balance_batch(list(addr_to_scripthash.values()))
+            if len(balances) != len(addr_to_scripthash):
+                raise TemporaryError("Incomplete Electrum balance response")
             for addr, balance in zip(addr_to_scripthash, balances):
-                if not isinstance(balance, dict):
+                if (
+                    not isinstance(balance, dict)
+                    or type(balance.get("confirmed")) is not int
+                    or type(balance.get("unconfirmed")) is not int
+                ):
                     raise TemporaryError(f"No electrum balance for {addr[:10]}...")
                 result[addr] = {
                     "confirmed": balance.get("confirmed", 0),
