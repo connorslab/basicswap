@@ -18995,7 +18995,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
         settings_cc = self.settings["chainclients"][coin_name]
 
-        if settings_cc["connection_type"] not in ("rpc", "electrum", "web3"):
+        if settings_cc["connection_type"] not in ("rpc", "electrum"):
             raise ValueError("Already disabled.")
 
         disableCoinSettings(settings_cc)
