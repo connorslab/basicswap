@@ -36,6 +36,22 @@ DONATION_ADDRESSES = {
 }
 
 
+def pending_wallet(swap_client, coin, data):
+    ci = swap_client.ci(coin)
+    return {
+        "cid": str(int(coin)),
+        "ticker": ci.ticker_mainnet(),
+        "name": ci.coin_name(),
+        "symbol": ci.display_ticker(),
+        "connection_type": swap_client.coin_clients[coin]["connection_type"],
+        "havedata": False,
+        "updating": data.get(
+            "updating", swap_client._updating_wallets_info.get(int(coin), False)
+        ),
+        "error": data.get("error"),
+    }
+
+
 def format_wallet_data(swap_client, ci, w):
     coin_id = ci.coin_type()
     connection_type = swap_client.coin_clients.get(coin_id, {}).get(
@@ -231,30 +247,16 @@ def page_wallets(self, url_split, post_string):
     wallets = swap_client.getCachedWalletsInfo()
 
     wallets_formatted = []
-    sk = sorted(wallets.keys())
-
-    for k in sk:
-        if k in INTERNAL_WALLET_COINS:
+    for coin in sorted(swap_client.activeCoins()):
+        if coin in INTERNAL_WALLET_COINS:
             continue
-        w = wallets[k]
-        if "error" in w:
-            wallets_formatted.append({"cid": str(int(k)), "error": w["error"]})
-            continue
-
-        if "no_data" in w:
+        data = wallets.get(coin, {})
+        if data.get("error") or "balance" not in data:
+            wallets_formatted.append(pending_wallet(swap_client, coin, data))
+        else:
             wallets_formatted.append(
-                {
-                    "name": w["name"],
-                    "havedata": False,
-                    "updating": w["updating"],
-                }
+                format_wallet_data(swap_client, swap_client.ci(coin), data)
             )
-            continue
-
-        ci = swap_client.ci(k)
-        wf = format_wallet_data(swap_client, ci, w)
-
-        wallets_formatted.append(wf)
 
     template = server.env.get_template("wallets.html")
     return self.render_template(
@@ -540,19 +542,9 @@ def page_wallet(self, url_split, post_string):
         force_refresh, only_coin=coin_id, wait_for_complete=not indexed
     )
     wallets = swap_client.getCachedWalletsInfo({"coin_id": coin_id})
-    wallet_data = {}
-    for k in wallets.keys():
-        w = wallets[k]
-        if "error" in w:
-            wallet_data = {"cid": str(int(k)), "error": w["error"]}
-            continue
-
-        if "no_data" in w:
-            wallet_data = {
-                "name": w["name"],
-                "havedata": False,
-                "updating": w["updating"],
-            }
+    wallet_data = pending_wallet(swap_client, coin_id, wallets.get(coin_id, {}))
+    for k, w in wallets.items():
+        if w.get("error") or "balance" not in w:
             continue
 
         ci = swap_client.ci(k)

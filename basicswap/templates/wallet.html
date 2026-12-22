@@ -10,7 +10,13 @@
 
 {% include 'inc_messages.html' %}
 
-{% if w.updating %}
+{% if not w.havedata %}
+<section class="container mx-auto py-4 px-6 dark:text-gray-200" data-pending>
+ <p role="status">{% if w.updating %}Checking balance…{% else %}Balance unavailable. Retrying…{% endif %}</p>
+ <a class="text-blue-500" href="/wallets">Back to wallets</a>
+</section>
+<script defer src="/static/js/pages/wallet-ready.js?v={{ static_v }}"></script>
+{% elif w.updating %}
 <section class="py-4 px-6" id="messages_updating" role="alert">
   <div class="lg:container mx-auto">
     <div class="p-6 text-green-800 rounded-lg bg-blue-50 border border-blue-500 dark:bg-gray-500 dark:text-blue-400 rounded-md">
