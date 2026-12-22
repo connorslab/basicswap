@@ -1,0 +1,280 @@
+# Copyright (c) 2026 The Basicswap developers
+# Distributed under the MIT software license, see the accompanying file LICENSE.
+"""Read-only mainnet sources for transparent light wallets.
+
+Endpoint attestations are suitable for discovery. Even a valid inclusion branch
+against a server header is not an independent chain or settlement check.
+"""
+
+import hashlib
+import http.client
+import json
+import re
+import struct
+from dataclasses import dataclass
+
+from basicswap.chainparams import Coins
+from basicswap.interface.electrum_blockchain import hash_merkle_root, is_valid_tx
+from basicswap.interface.electrumx import ElectrumConnection
+from basicswap.util import TemporaryError
+
+GENESIS = {
+    "BCH": "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f",
+    "DOGE": "1a91e3dace36e2be3bf030a65679fe821aa1d6ef92e7c9902eb318182c355691",
+    "NMC": "000000000062b72c5e2ceb45fbc8587e807c155b0da735e6483dfba2f0a9c770",
+    "FIRO": "4381deb85b1b2c9843c222944b616d997516dcbd6a964e1eaf0def0830695233",
+    "DASH": "00000ffd590b1485b3caadc19b22e6379c733355108f107a430458cdf3407ab6",
+    "PIVX": "0000041e482b9b9691d98eefb48473405c0b8ec31b76df3797c74a78680ef818",
+    "DCR": "298e5cc3d985bfe7f81dc135f360abe089edd4396b86d2de66b0cef42b21d980",
+}
+
+ELECTRUM = {
+    Coins.BCH: (("bch.imaginary.cash", 50002), ("bch.loping.net", 50002)),
+    Coins.NMC: (("namecoin.stackwallet.com", 57002),),
+    Coins.DOGE: (
+        ("dogecoin.stackwallet.com", 50022),
+        ("doge.electrum2.cipig.net", 20060),
+    ),
+    Coins.DASH: (("electrum1.cipig.net", 20061),),
+    Coins.FIRO: (("electrumx.firo.org", 50002), ("firo.stackwallet.com", 50002)),
+}
+BCH_FORK = "000000000000000000651ef99cb9fcbe0dadde1d424bd9f15ff20136191a5eec"
+
+
+def _integer(n, minimum=0):
+    if type(n) is not int or not minimum <= n < 2**63:
+        raise TemporaryError("Invalid light wallet response")
+    return n
+
+
+def _txid(text):
+    if not isinstance(text, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", text):
+        raise TemporaryError("Invalid transaction id")
+    return bytes.fromhex(text)
+
+
+@dataclass(frozen=True)
+class Output:
+    txid: bytes
+    vout: int
+    value: int
+    height: int
+
+    def __post_init__(self):
+        if not isinstance(self.txid, bytes) or len(self.txid) != 32:
+            raise TemporaryError("Invalid output reference")
+        _integer(self.vout)
+        _integer(self.value, 1)
+        _integer(self.height)
+
+
+class _PublicTLS(ElectrumConnection):
+    def _wrap_pinned(self, sock):
+        sock.close()
+        raise TemporaryError("Public wallet endpoints require a trusted certificate")
+
+
+class PublicElectrum:
+    def __init__(self, coin, server=0):
+        self.coin = coin
+        host, port = ELECTRUM[coin][server]
+        self.host = host
+        self._peer = _PublicTLS(host, port, coin_name=coin.name, public_only=True)
+
+    def close(self):
+        self._peer.disconnect()
+
+    def tip(self):
+        call = self._peer.call
+        call("server.version", ["BasicSwap", "1.4"])
+        if call("server.features", [])["genesis_hash"] != GENESIS[self.coin.name]:
+            raise TemporaryError("Unexpected genesis")
+        if self.coin == Coins.BCH:
+            raw = bytes.fromhex(call("blockchain.block.header", [478559]))
+            if (
+                len(raw) != 80
+                or hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
+                != BCH_FORK
+            ):
+                raise TemporaryError("Wrong BCH fork")
+        tip = call("blockchain.headers.subscribe", [])
+        if len(bytes.fromhex(tip["hex"])) < 80:
+            raise TemporaryError("Incomplete tip")
+        return _integer(tip["height"], 1)
+
+    def anchor(self, height):
+        raw = bytes.fromhex(
+            self._peer.call("blockchain.block.header", [_integer(height, 1)])
+        )
+        if len(raw) < 80:
+            raise TemporaryError("Incomplete block header")
+        return hashlib.sha256(raw).digest()
+
+    def activity(self, address, script):
+        key = hashlib.sha256(script).digest()[::-1].hex()
+        history = self._peer.call("blockchain.scripthash.get_history", [key])
+        rows = self._peer.call("blockchain.scripthash.listunspent", [key])
+        if not isinstance(history, list) or not isinstance(rows, list):
+            raise TemporaryError("Incomplete Electrum history")
+        known = {
+            _txid(tx["tx_hash"]): max(0, _integer(tx["height"], -1)) for tx in history
+        }
+        result = []
+        for row in rows:
+            output = Output(
+                _txid(row["tx_hash"]), row["tx_pos"], row["value"], row["height"]
+            )
+            if known.get(output.txid) != output.height:
+                raise TemporaryError("History changed during discovery")
+            result.append(output)
+        return bool(known), result
+
+    def parent(self, output):
+        h = output.height
+        txid = output.txid.hex()
+        call = self._peer.call
+        raw = bytes.fromhex(call("blockchain.transaction.get", [txid, False]))
+        if h:
+            proof = call("blockchain.transaction.get_merkle", [txid, h])
+            header = bytes.fromhex(call("blockchain.block.header", [h]))
+            if (
+                len(header) < 80
+                or proof.get("block_height") != h
+                or len(proof["merkle"]) > 32
+            ):
+                raise TemporaryError("Invalid inclusion proof")
+            root = hash_merkle_root(
+                proof["merkle"], txid, _integer(proof["pos"]), is_valid_tx
+            )
+            if root != header[36:68][::-1].hex():
+                raise TemporaryError("Invalid Merkle root")
+        return raw
+
+
+class Explorer:
+    """Public Blockbook or Insight APIs. No wallet RPC or redirects."""
+
+    def __init__(self, coin, server=0):
+        self.coin = coin
+        self.host, self._prefix = {
+            Coins.PIVX: (
+                ("explorer.pivxla.bz", ""),
+                ("computingcache.com", "/pivx/explorer"),
+            ),
+            Coins.DCR: (("explorer.dcrdata.org", ""),),
+            Coins.DASH: (("insight.dash.org", "/insight-api"),),
+        }[coin][server]
+        self._conn = http.client.HTTPSConnection(self.host, timeout=15)
+
+    def close(self):
+        self._conn.close()
+
+    def _get(self, path, plain=False):
+        try:
+            self._conn.request("GET", self._prefix + path)
+            response = self._conn.getresponse()
+            raw = response.read(4_000_001)
+        except (OSError, http.client.HTTPException) as exc:
+            self.close()
+            raise TemporaryError("Public explorer unavailable") from exc
+        if response.status == 429:
+            self.close()
+            raise TemporaryError("Public explorer rate limited")
+        if response.status != 200 or len(raw) > 4_000_000:
+            self.close()
+            raise TemporaryError("Public explorer unavailable")
+        return raw.decode().strip() if plain else json.loads(raw)
+
+    def tip(self):
+        if self.coin == Coins.PIVX:
+            genesis = self._get("/api/v2/block-index/0")["blockHash"]
+            info = self._get("/api/v2/api")["blockbook"]
+            if info["coin"] != "PIVX" or info["inSync"] is not True:
+                raise TemporaryError("PIVX index unavailable")
+            height = info["bestHeight"]
+        elif self.coin == Coins.DASH:
+            genesis = self._get("/block-index/0")["blockHash"]
+            height = self._get("/status?q=getInfo")["info"]["blocks"]
+        else:
+            genesis = self._get("/api/block/0/hash", plain=True)
+            height = int(self._get("/api/block/best/height", plain=True))
+        if genesis != GENESIS[self.coin.name]:
+            raise TemporaryError("Unexpected genesis")
+        return _integer(height, 1)
+
+    def anchor(self, height):
+        h = str(_integer(height, 1))
+        if self.coin == Coins.PIVX:
+            return _txid(self._get("/api/v2/block-index/" + h)["blockHash"])
+        if self.coin == Coins.DASH:
+            block_id = _txid(self._get("/block-index/" + h)["blockHash"])
+            block = self._get("/block/" + block_id.hex())
+            if block["height"] != height or _txid(block["hash"]) != block_id:
+                raise TemporaryError("Unexpected Dash block")
+            # Compare identical header bytes between Insight and Electrum.
+            header = struct.pack(
+                "<I32s32sIII",
+                block["version"],
+                _txid(block["previousblockhash"])[::-1],
+                _txid(block["merkleroot"])[::-1],
+                block["time"],
+                int(block["bits"], 16),
+                block["nonce"],
+            )
+            return hashlib.sha256(header).digest()
+        return _txid(self._get("/api/block/" + h + "/hash", plain=True))
+
+    def activity(self, address, script):
+        if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{26,40}", address):
+            raise ValueError("Invalid address")
+        if self.coin == Coins.PIVX:
+            info = self._get("/api/v2/address/" + address + "?details=basic")
+            if info["address"] != address:
+                raise TemporaryError("Wrong PIVX address")
+            used = _integer(info["txs"]) + _integer(info["unconfirmedTxs"])
+            rows = self._get("/api/v2/utxo/" + address) if used else []
+
+            def amount(row):
+                value = row["value"]
+                if not isinstance(value, str) or not re.fullmatch("[0-9]{1,19}", value):
+                    raise TemporaryError("Invalid PIVX amount")
+                return int(value)
+
+        else:
+            path = (
+                "/addr/" if self.coin == Coins.DASH else "/insight/api/addr/"
+            ) + address
+            info = self._get(path + ("?noTxList=1" if self.coin == Coins.DASH else ""))
+            if info["addrStr"] != address:
+                raise TemporaryError("Wrong Insight address")
+            used = _integer(info["txApperances"]) + _integer(
+                info["unconfirmedTxApperances"]
+            )
+            rows = self._get(path + "/utxo") if used else []
+
+            def amount(row):
+                if row["address"] != address:
+                    raise TemporaryError("Wrong Insight output")
+                return row["atoms"] if "atoms" in row else row["satoshis"]
+
+        if not isinstance(rows, list):
+            raise TemporaryError("Missing output list")
+        result = []
+        for row in rows:
+            height = _integer(row["height"], 1) if _integer(row["confirmations"]) else 0
+            result.append(Output(_txid(row["txid"]), row["vout"], amount(row), height))
+        return bool(used), result
+
+    def parent(self, output):
+        txid = output.txid.hex()
+        if self.coin == Coins.PIVX:
+            return bytes.fromhex(self._get("/api/v2/tx/" + txid)["hex"])
+        if self.coin == Coins.DASH:
+            return bytes.fromhex(self._get("/rawtx/" + txid)["rawtx"])
+        return bytes.fromhex(self._get("/api/tx/hex/" + txid, plain=True))
+
+
+def public_source(coin, server=0):
+    if coin == Coins.DASH and server == 1:
+        return Explorer(coin)
+    return PublicElectrum(coin, server) if coin in ELECTRUM else Explorer(coin, server)

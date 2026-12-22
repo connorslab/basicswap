@@ -3858,6 +3858,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         return tx.serialize()
 
     def encodeSharedAddress(self, Kbv: bytes, Kbs: bytes) -> str:
+        # Match the P2PKH output created by these chain-B interfaces.
+        if self.coin_type() in (Coins.DOGE, Coins.DASH, Coins.FIRO, Coins.PIVX):
+            return self.pkh_to_address(self.pkh(Kbs))
         return self.pubkey_to_segwit_address(Kbs)
 
     def fundBLockTx(
