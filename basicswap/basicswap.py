@@ -4676,17 +4676,26 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             elif isinstance(ci, LightSwap):
                 ci.ensureFunds(ensure_balance + estimated_fee)
             elif ci.useBackend():
-                self.log.debug(
-                    f"Electrum mode: skipping balance check for {ci.coin_name()}"
-                )
-                pass
+                # Count only the outputs the lock tx can be funded from.
+                have: int = ci.getSpendableBalance()
+                need: int = ensure_balance + estimated_fee
+                if have < need:
+                    type_str = "offer" if for_offer else "bid"
+                    err_msg = (
+                        f"Not enough {ci.ticker()} in this node's wallet for this {type_str}: "
+                        f"have {ci.format_amount(have)}, need {ci.format_amount(need)} "
+                        "including the estimated fee. "
+                        "Deposit to the wallet's address first."
+                    )
+                    self.log.error(err_msg)
+                    raise BalanceError(err_msg)
             else:
                 pi = self.pi(swap_type)
                 _ = pi.getFundedInitiateTxTemplate(
                     ci, ensure_balance, False, preview=True
                 )
                 # TODO: Save the prefunded tx so the fee can't change, complicates multiple offers at the same time.
-        except TemporaryError:
+        except (BalanceError, TemporaryError):
             raise
         except Exception as e:
             type_str = "offer" if for_offer else "bid"

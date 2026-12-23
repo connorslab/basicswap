@@ -92,6 +92,12 @@ class FundTxElectrumTest(unittest.TestCase):
             self._fund([unconfirmed])
         self.assertIn("awaiting confirmation", str(e.exception))
 
+    def test_empty_wallet_says_to_deposit(self):
+        with self.assertRaises(ValueError) as e:
+            self._fund([])
+        self.assertIn("rtBTC wallet holds no coins", str(e.exception))
+        self.assertIn("Deposit to the wallet's address first.", str(e.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2818,7 +2818,10 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                     f"No spendable UTXOs ({locked_count} locked for pending swaps, "
                     f"{unconfirmed_count} awaiting confirmation)"
                 )
-            raise ValueError("No UTXOs available")
+            raise ValueError(
+                f"No UTXOs available: this node's {self.ticker()} wallet holds no coins. "
+                "Deposit to the wallet's address first."
+            )
 
         utxos.sort(key=lambda x: x.get("value", 0), reverse=True)
 
