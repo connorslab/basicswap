@@ -73,6 +73,7 @@ from .chainparams import (
     electrum_coins,
     Coins,
     chainparams,
+    evm_cltv_coins,
     evm_contract_coins,
     Fiat,
     ticker_map,
@@ -191,6 +192,7 @@ from .db import (
     CURRENT_DB_VERSION,
     DirectMessageRouteLink,
     EventLog,
+    EvmLazLockSwap,
     EvmSignedTx,
     EvmXmrSwap,
     getOrderByStr,
@@ -244,6 +246,7 @@ import basicswap.config as cfg
 import basicswap.protocols.atomic_swap_1 as atomic_swap_1
 import basicswap.protocols.xmr_swap_1 as xmr_swap_1
 import basicswap.protocols.evm_xmr_swap_1 as evm_xmr_swap_1
+import basicswap.protocols.evm_lazlock_swap_1 as evm_lazlock_swap_1
 
 PROTOCOL_VERSION_SECRET_HASH = 6
 MINPROTO_VERSION_SECRET_HASH = 4
@@ -262,6 +265,7 @@ MINPROTO_VERSION = min(
     MINPROTO_VERSION_SECRET_HASH,
     MINPROTO_VERSION_ADAPTOR_SIG,
     evm_xmr_swap_1.MINPROTO_VERSION_EVM_XMR,
+    evm_lazlock_swap_1.MINPROTO_VERSION_EVM_LAZLOCK,
 )
 MAXPROTO_VERSION = 10
 
@@ -609,6 +613,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         SwapTypes.SELLER_FIRST: atomic_swap_1.AtomicSwapInterface(),
         SwapTypes.XMR_SWAP: xmr_swap_1.XmrSwapInterface(),
         SwapTypes.EVM_XMR_SWAP: evm_xmr_swap_1.EvmXmrSwapInterface(),
+        SwapTypes.EVM_CLTV_SWAP: evm_lazlock_swap_1.EvmLazLockSwapInterface(),
     }
 
     def __init__(
@@ -812,6 +817,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         self.coins_without_segwit = coins_without_segwit
         self.xmr_based_coins = xmr_based_coins
         self.evm_contract_coins = evm_contract_coins
+        self.evm_cltv_coins = evm_cltv_coins
 
         # TODO: Adjust ranges
         self.min_delay_event = self.get_int_setting("min_delay_event", 10, 0, 20 * 60)
@@ -3828,6 +3834,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 bid.bid_id,
                 cursor,
             )
+        elif offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+            self.swaps_in_progress[bid.bid_id] = (bid, offer)
         elif offer.swap_type == SwapTypes.XMR_SWAP:
             xmr_swap = self.queryOne(XmrSwap, cursor, {"bid_id": bid.bid_id})
             self.watchXmrSwap(bid, offer, xmr_swap, cursor)
@@ -4136,6 +4144,19 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             or coin_to in self.evm_contract_coins
         )
 
+    def defaultEvmSwapType(self, coin_from, coin_to) -> SwapTypes:
+        """Default swap type for an EVM contract-escrow pair."""
+        c_from, c_to = Coins(coin_from), Coins(coin_to)
+        if c_from in self.evm_contract_coins:
+            evm_coin, other_coin = c_from, c_to
+        elif c_to in self.evm_contract_coins:
+            evm_coin, other_coin = c_to, c_from
+        else:
+            raise ValueError(f"Not an EVM pair: {c_from.name} -> {c_to.name}")
+        if other_coin in self.evm_cltv_coins and self.ci(evm_coin).hasLazLock():
+            return SwapTypes.EVM_CLTV_SWAP
+        return SwapTypes.EVM_XMR_SWAP
+
     def validateSwapType(self, coin_from, coin_to, swap_type):
 
         for coin in (coin_from, coin_to):
@@ -4148,13 +4169,36 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             if coin in self.balance_only_coins:
                 raise ValueError(f"Invalid coin: {coin.name}")
 
-        # EVM contract-escrow coins are only swappable via EVM_XMR_SWAP.
-        if swap_type != SwapTypes.EVM_XMR_SWAP:
+        # EVM contract-escrow coins swap via EVM_CLTV_SWAP (LazLock + CLTV) or EVM_XMR_SWAP.
+        if swap_type not in (SwapTypes.EVM_XMR_SWAP, SwapTypes.EVM_CLTV_SWAP):
             for coin in (coin_from, coin_to):
                 if coin in self.evm_contract_coins:
                     raise ValueError(
-                        f"Coin {coin.name} requires the EVM_XMR_SWAP swap type"
+                        f"Coin {coin.name} requires the EVM_CLTV_SWAP or EVM_XMR_SWAP swap type"
                     )
+
+        if swap_type == SwapTypes.EVM_CLTV_SWAP:
+            coins = {coin_from, coin_to}
+            evm_set = coins & set(self.evm_contract_coins)
+            if not (
+                len(coins) == 2
+                and len(evm_set) == 1
+                and len(coins & set(self.evm_cltv_coins)) == 1
+            ):
+                raise ValueError(
+                    f"Invalid swap type for: {coin_from.name} -> {coin_to.name}"
+                )
+            evm_coin = next(iter(evm_set))
+            if hasattr(self, "ci"):
+                try:
+                    ci_evm = self.ci(evm_coin)
+                except Exception:
+                    ci_evm = None
+                if ci_evm is not None and not ci_evm.hasLazLock():
+                    raise ValueError(
+                        f"Coin {evm_coin.name} has no LazLock contract configured"
+                    )
+            return
 
         if swap_type == SwapTypes.EVM_XMR_SWAP:
             coins = {coin_from, coin_to}
@@ -4522,6 +4566,23 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
     def validateOfferLockValue(
         self, swap_type, coin_from, coin_to, lock_type, lock_value: int
     ) -> None:
+        if swap_type == SwapTypes.EVM_CLTV_SWAP:
+            ensure(
+                lock_type == TxLockTypes.SEQUENCE_LOCK_TIME
+                and lock_value >= self.min_sequence_lock_seconds
+                and lock_value <= self.max_sequence_lock_seconds,
+                "Invalid lock_value time",
+            )
+            min_lock_cltv: int = evm_lazlock_swap_1.minOfferLockSeconds(
+                self,
+                self.ci(evm_lazlock_swap_1.scriptCoin(self, coin_from, coin_to)),
+            )
+            ensure(
+                lock_value >= min_lock_cltv,
+                f"lock_value too short for an EVM CLTV swap, minimum {min_lock_cltv}s",
+            )
+            return
+
         if swap_type == SwapTypes.EVM_XMR_SWAP:
             ensure(
                 lock_type == TxLockTypes.SEQUENCE_LOCK_TIME
@@ -4667,11 +4728,16 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             ):
                 ci.ensureFunds(ensure_balance + estimated_fee)
             elif ci.interface_type() in self.evm_contract_coins:
-                evm_xmr_swap_1.ensureEvmFunds(
-                    self, ci.coin_type(), ensure_balance + estimated_fee
-                )
-            elif swap_type == SwapTypes.EVM_XMR_SWAP:
-                # The follower's lock is a plain send to the joint address
+                if swap_type == SwapTypes.EVM_CLTV_SWAP:
+                    evm_lazlock_swap_1.ensureLazLockFunds(
+                        self, ci.coin_type(), ensure_balance + estimated_fee
+                    )
+                else:
+                    evm_xmr_swap_1.ensureEvmFunds(
+                        self, ci.coin_type(), ensure_balance + estimated_fee
+                    )
+            elif swap_type in (SwapTypes.EVM_XMR_SWAP, SwapTypes.EVM_CLTV_SWAP):
+                # The script/follower lock is funded directly from spendable balance
                 ci.ensureFunds(ensure_balance + estimated_fee)
             elif isinstance(ci, LightSwap):
                 ci.ensureFunds(ensure_balance + estimated_fee)
@@ -4738,6 +4804,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             # Fails without a deployed contract, before a bid could
             evm_coin = evm_xmr_swap_1.evmCoin(self, coin_from_t, coin_to_t)
             evm_contract_address: str = self.ci(evm_coin).getContractAddress()
+        elif swap_type == SwapTypes.EVM_CLTV_SWAP:
+            evm_coin = evm_lazlock_swap_1.evmCoin(self, coin_from_t, coin_to_t)
+            evm_contract_address = self.ci(evm_coin).getLazLockAddress()
+            evm_token_address: str = self.ci(evm_coin).getLazLockToken()
         self.validateOfferLockValue(
             swap_type, coin_from_t, coin_to_t, lock_type, lock_value
         )
@@ -4757,6 +4827,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             )
         except ValueError as exc:
             raise OfferAmountError(str(exc)) from exc
+        if swap_type == SwapTypes.EVM_CLTV_SWAP:
+            evm_amt = amount if coin_from_t in self.evm_contract_coins else amount_to
+            self.ci(evm_coin).toLazLockUnits(int(evm_amt))
         # Recalculate the rate so it will match the bid rate
         rate: int = ci_from.make_int(amount_to / amount, r=1)
 
@@ -4797,6 +4870,15 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 evm_xmr_swap_1.ensureContractUnblocked(
                     self.ci(evm_coin), msg_buf.contract_address
                 )
+            elif swap_type == SwapTypes.EVM_CLTV_SWAP:
+                msg_buf.protocol_version = (
+                    evm_lazlock_swap_1.PROTOCOL_VERSION_EVM_LAZLOCK
+                )
+                msg_buf.contract_address = evm_contract_address
+                msg_buf.token_address = evm_token_address
+                evm_lazlock_swap_1.ensureLazLockUnblocked(
+                    self.ci(evm_coin), evm_contract_address, evm_token_address
+                )
             else:
                 msg_buf.protocol_version = PROTOCOL_VERSION_SECRET_HASH
             # Older publishers use an author-specific ID. Mark new offers before any
@@ -4829,7 +4911,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 )
 
             # EVM gas is priced per tx; no offer fee rate applies
-            if swap_type != SwapTypes.EVM_XMR_SWAP:
+            if swap_type not in (SwapTypes.EVM_XMR_SWAP, SwapTypes.EVM_CLTV_SWAP):
                 if "from_fee_override" in extra_options:
                     msg_buf.fee_rate_from = ci_from.make_int(
                         extra_options["from_fee_override"]
@@ -4906,6 +4988,13 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     estimated_fee: int = 0
                     if coin_from_t not in self.evm_contract_coins:
                         estimated_fee = evm_xmr_swap_1.followerLockFee(self, ci_from)
+                    self.ensureWalletCanSend(
+                        ci_from, swap_type, int(amount), estimated_fee
+                    )
+                elif swap_type == SwapTypes.EVM_CLTV_SWAP:
+                    estimated_fee = 0
+                    if coin_from_t not in self.evm_contract_coins:
+                        estimated_fee = evm_lazlock_swap_1.scriptLockFee(ci_from)
                     self.ensureWalletCanSend(
                         ci_from, swap_type, int(amount), estimated_fee
                     )
@@ -6372,6 +6461,15 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 self, offer_id, amount, addr_send_from, extra_options
             )
 
+        if offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+            ensure(
+                "dest_af" not in extra_options and "dest_bl" not in extra_options,
+                "EVM swaps pay this wallet, a destination is not supported",
+            )
+            return evm_lazlock_swap_1.postEvmLazLockBid(
+                self, offer_id, amount, addr_send_from, extra_options
+            )
+
         ensure(
             offer.protocol_version >= MINPROTO_VERSION_SECRET_HASH,
             "Incompatible offer protocol version",
@@ -6762,6 +6860,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     )
                 elif offer and offer.swap_type == SwapTypes.EVM_XMR_SWAP:
                     xmr_swap = self.queryOne(EvmXmrSwap, cursor, {"bid_id": bid.bid_id})
+                elif offer and offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+                    xmr_swap = self.queryOne(
+                        EvmLazLockSwap, cursor, {"bid_id": bid.bid_id}
+                    )
                 self.loadBidTxns(bid, cursor)
                 if list_events:
                     events = self.list_bid_events(bid.bid_id, cursor)
@@ -6854,6 +6956,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
 
             if offer.swap_type == SwapTypes.EVM_XMR_SWAP:
                 return evm_xmr_swap_1.acceptEvmXmrBid(self, bid_id, use_cursor)
+
+            if offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+                return evm_lazlock_swap_1.acceptEvmLazLockBid(self, bid_id, use_cursor)
 
             ensure(
                 bid.protocol_version >= MINPROTO_VERSION_SECRET_HASH,
@@ -8401,6 +8506,9 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         evm_swap = self.queryOne(EvmXmrSwap, cursor, {"bid_id": bid.bid_id})
         if evm_swap is not None and (evm_swap.evm_lock_tx_id or evm_swap.b_lock_tx_id):
             return True
+        laz_swap = self.queryOne(EvmLazLockSwap, cursor, {"bid_id": bid.bid_id})
+        if laz_swap is not None and (laz_swap.evm_lock_tx_id or laz_swap.b_lock_tx_id):
+            return True
         evm_lock = self.queryOne(
             EvmSignedTx, cursor, {"bid_id": bid.bid_id, "kind": "lock"}
         )
@@ -8654,6 +8762,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             SwapTypes.XMR_SWAP,
             SwapTypes.XMR_BCH_SWAP,
             SwapTypes.EVM_XMR_SWAP,
+            SwapTypes.EVM_CLTV_SWAP,
         ) or lock_type not in (
             TxLockTypes.SEQUENCE_LOCK_TIME,
             TxLockTypes.ABS_LOCK_TIME,
@@ -10829,6 +10938,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             return self.checkXmrBidState(bid_id, bid, offer)
         if offer.swap_type == SwapTypes.EVM_XMR_SWAP:
             return evm_xmr_swap_1.checkEvmXmrBidState(self, bid_id, bid, offer)
+        if offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+            return evm_lazlock_swap_1.checkEvmLazLockBidState(self, bid_id, bid, offer)
 
         save_bid = False
         coin_from = Coins(offer.coin_from)
@@ -11898,6 +12009,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
         b_lock_value: int = bid.amount_to
         if offer.swap_type == SwapTypes.EVM_XMR_SWAP:
             b_lock_value = evm_xmr_swap_1.evmAmountsForBid(self, offer, bid)[1]
+        elif offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+            b_lock_value = evm_lazlock_swap_1.swapAmounts(self, offer, bid)[1]
 
         # Anyone can pay to the script, and later lookups only check the output adopted here
         expect_value = {
@@ -12753,6 +12866,25 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                         evm_xmr_swap_1.recoverXmrFromEvmRefund(self, linked_id, cursor)
                     elif action_type == ActionTypes.SEND_EVM_GAS_DRIP:
                         evm_xmr_swap_1.sendGasDrip(self, linked_id, cursor)
+                    elif action_type == ActionTypes.ACCEPT_EVM_LAZLOCK_BID:
+                        accepting_bid = True
+                        evm_lazlock_swap_1.acceptEvmLazLockBid(self, linked_id, cursor)
+                    elif action_type == ActionTypes.SEND_EVM_LAZLOCK:
+                        evm_lazlock_swap_1.sendLazLockEvm(self, linked_id, cursor)
+                    elif action_type == ActionTypes.SEND_SCRIPT_CLTV_LOCK:
+                        evm_lazlock_swap_1.sendScriptCltvLock(self, linked_id, cursor)
+                    elif action_type == ActionTypes.CLAIM_EVM_LAZLOCK:
+                        evm_lazlock_swap_1.claimLazLockEvm(self, linked_id, cursor)
+                    elif action_type == ActionTypes.CLAIM_SCRIPT_CLTV_LOCK:
+                        evm_lazlock_swap_1.claimScriptCltvLock(self, linked_id, cursor)
+                    elif action_type == ActionTypes.REFUND_EVM_LAZLOCK:
+                        evm_lazlock_swap_1.refundLazLockEvm(self, linked_id, cursor)
+                    elif action_type == ActionTypes.REFUND_SCRIPT_CLTV_LOCK:
+                        evm_lazlock_swap_1.refundScriptCltvLock(self, linked_id, cursor)
+                    elif action_type == ActionTypes.DECLINE_EVM_LAZLOCK:
+                        evm_lazlock_swap_1.declineLazLockEvm(self, linked_id, cursor)
+                    elif action_type == ActionTypes.SEND_EVM_LAZLOCK_DRIP:
+                        evm_lazlock_swap_1.sendLazLockGasDrip(self, linked_id, cursor)
                     elif (
                         self.glue_server is not None
                         and action_type in self.glue_server.action_handlers
@@ -13112,6 +13244,35 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                     f"on another {ci_evm.coin_name()} swap contract."
                 )
                 return
+        elif offer_data.swap_type == SwapTypes.EVM_CLTV_SWAP:
+            if (
+                offer_data.protocol_version
+                < evm_lazlock_swap_1.MINPROTO_VERSION_EVM_LAZLOCK
+            ):
+                raise IncompatibleProtocol(
+                    "offer",
+                    offer_data.protocol_version,
+                    evm_lazlock_swap_1.MINPROTO_VERSION_EVM_LAZLOCK,
+                )
+            ensure(len(offer_data.proof_address) == 0, "Unexpected data")
+            ensure(len(offer_data.proof_signature) == 0, "Unexpected data")
+            ensure(len(offer_data.pkhash_seller) == 0, "Unexpected data")
+            ensure(len(offer_data.secret_hash) == 0, "Unexpected data")
+            ci_evm = ci_from if coin_from in self.evm_contract_coins else ci_to
+            if not ci_evm.usesLazLock(
+                offer_data.contract_address, offer_data.token_address
+            ):
+                self.log.debug(
+                    f"Ignoring offer {self.logIDO(bytes.fromhex(msg['msgid']))} "
+                    f"on another {ci_evm.coin_name()} LazLock contract or token."
+                )
+                return
+            evm_amt = (
+                offer_data.amount_from
+                if coin_from in self.evm_contract_coins
+                else offer_data.amount_to
+            )
+            ci_evm.toLazLockUnits(int(evm_amt))
         else:
             raise ValueError(f"Unknown swap type {offer_data.swap_type}.")
 
@@ -13907,6 +14068,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
             return (
                 evm_xmr_swap_1.PROTOCOL_VERSION_EVM_XMR_HEADER_SIGNED,
                 evm_xmr_swap_1.MINPROTO_VERSION_EVM_XMR,
+            )
+        if swap_type == SwapTypes.EVM_CLTV_SWAP:
+            return (
+                evm_lazlock_swap_1.PROTOCOL_VERSION_EVM_LAZLOCK_HEADER_SIGNED,
+                evm_lazlock_swap_1.MINPROTO_VERSION_EVM_LAZLOCK,
             )
         return PROTOCOL_VERSION_SECRET_HASH_HEADER_SIGNED, MINPROTO_VERSION_SECRET_HASH
 
@@ -17536,6 +17702,16 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                 evm_xmr_swap_1.processEvmXmrBidAccept(self, msg)
             elif msg_type == MessageTypes.EVM_XMR_LOCK:
                 evm_xmr_swap_1.processEvmXmrLock(self, msg)
+            elif msg_type == MessageTypes.EVM_LAZLOCK_BID_FL:
+                evm_lazlock_swap_1.processEvmLazLockBid(self, msg)
+            elif msg_type == MessageTypes.EVM_LAZLOCK_BID_ACCEPT_LF:
+                evm_lazlock_swap_1.processEvmLazLockBidAccept(self, msg)
+            elif msg_type == MessageTypes.EVM_LAZLOCK_EVM_LOCK:
+                evm_lazlock_swap_1.processEvmLazLockEvm(self, msg)
+            elif msg_type == MessageTypes.EVM_LAZLOCK_SCRIPT_LOCK:
+                evm_lazlock_swap_1.processEvmLazLockScript(self, msg)
+            elif msg_type == MessageTypes.EVM_LAZLOCK_DECLINE:
+                evm_lazlock_swap_1.processEvmLazLockDecline(self, msg)
             elif msg_type == MessageTypes.ADS_BID_LF:
                 self.processADSBidReversed(msg)
             elif msg_type == MessageTypes.ADS_BID_ACCEPT_FL:

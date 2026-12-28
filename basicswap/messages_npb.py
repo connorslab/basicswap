@@ -154,7 +154,8 @@ class OfferMessage(NonProtobufClass):
         19: ("proof_utxos", NPBW_BYTES, 0),
         20: ("auto_accept_type", NPBW_INT, 0),
         21: ("message_nets", NPBW_BYTES, NPBF_STR),
-        22: ("contract_address", NPBW_BYTES, NPBF_STR),  # EVM_XMR_SWAP only
+        22: ("contract_address", NPBW_BYTES, NPBF_STR),  # EVM swaps
+        23: ("token_address", NPBW_BYTES, NPBF_STR),  # EVM_CLTV_SWAP token
     }
 
 
@@ -331,6 +332,67 @@ class EvmXmrLockMessage(NonProtobufClass):
             NPBW_INT,
             0,
         ),  # EVM side refunds if no XMR lock is mined by then
+    }
+
+
+class EvmLazLockBidMessage(NonProtobufClass):
+    # EVM_CLTV_SWAP, bidder -> offerer
+    _map = {
+        1: ("protocol_version", NPBW_INT, 0),
+        2: ("offer_msg_id", NPBW_BYTES, 0),
+        3: ("time_valid", NPBW_INT, 0),
+        4: ("amount", NPBW_INT, 0),
+        5: ("amount_to", NPBW_INT, 0),
+        6: ("pk_bidder", NPBW_BYTES, 0),
+        7: ("pk_proof", NPBW_BYTES, 0),
+        8: ("evm_addr", NPBW_BYTES, NPBF_STR),
+        9: ("script_dest", NPBW_BYTES, 0),  # Case B only (bidder is EVM payer)
+        10: ("gas_request", NPBW_INT, 0),  # Case A only (bidder claims LazLock)
+        11: ("message_nets", NPBW_BYTES, NPBF_STR),
+    }
+
+
+class EvmLazLockBidAcceptMessage(NonProtobufClass):
+    # EVM_CLTV_SWAP, offerer -> bidder
+    _map = {
+        1: ("bid_msg_id", NPBW_BYTES, 0),
+        2: ("pk_maker", NPBW_BYTES, 0),
+        3: ("pk_proof", NPBW_BYTES, 0),
+        4: ("secret_pubkey", NPBW_BYTES, 0),  # Y = y*G (33-byte compressed point)
+        5: ("evm_addr", NPBW_BYTES, NPBF_STR),
+        6: ("script_dest", NPBW_BYTES, 0),  # Case A only (maker is EVM payer)
+        7: ("contract_address", NPBW_BYTES, NPBF_STR),
+        8: ("token_address", NPBW_BYTES, NPBF_STR),
+        9: ("gas_request", NPBW_INT, 0),  # Case B only (maker claims LazLock)
+    }
+
+
+class EvmLazLockEvmMessage(NonProtobufClass):
+    # EVM_CLTV_SWAP, EVM payer -> script payer after LazLock.lock(Terms) confirms
+    _map = {
+        1: ("bid_msg_id", NPBW_BYTES, 0),
+        2: ("lock_tx_id", NPBW_BYTES, 0),
+        3: ("time_evm", NPBW_INT, 0),
+        4: ("salt", NPBW_BYTES, 0),
+    }
+
+
+class EvmLazLockScriptMessage(NonProtobufClass):
+    # EVM_CLTV_SWAP, script payer -> EVM payer after P2WSH CLTV lock is broadcast
+    _map = {
+        1: ("bid_msg_id", NPBW_BYTES, 0),
+        2: ("script_lock_tx", NPBW_BYTES, 0),
+        3: ("time_script", NPBW_INT, 0),
+        4: ("claim_fee", NPBW_INT, 0),
+        5: ("adaptor_sig", NPBW_BYTES, 0),  # 162-byte DLC ECDSA adaptor signature
+    }
+
+
+class EvmLazLockDeclineMessage(NonProtobufClass):
+    # EVM_CLTV_SWAP, decliner -> EVM payer for immediate early refund via LazLock.decline
+    _map = {
+        1: ("bid_msg_id", NPBW_BYTES, 0),
+        2: ("decline_sig", NPBW_BYTES, 0),
     }
 
 

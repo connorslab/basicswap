@@ -63,6 +63,8 @@
             </div>
             {% if data.swap_type == 'evm_xmr_swap' %}
             <p class="text-xs text-gray-500 dark:text-gray-300 mt-2">Length of each of three windows: to lock both coins and release the EVM lock, then for the XMR side to claim it, then for the EVM side to refund it. After that the XMR side can claim again.</p>
+            {% elif data.swap_type == 'evm_cltv_swap' %}
+            <p class="text-xs text-gray-500 dark:text-gray-300 mt-2">Base refund window (the maker's first lock opens its non-expiring refund after twice this duration; the bidder's second lock opens its non-expiring refund after this duration).</p>
             {% else %}
             <p class="text-xs text-gray-500 dark:text-gray-300 mt-2">Maximum time allowed to complete the swap once a bid is accepted. If it isn't finished in time, the locked funds can be refunded{% if data.swap_style != 'xmr' %}; the participate transaction is locked for half this time{% endif %}.</p>
             {% endif %}

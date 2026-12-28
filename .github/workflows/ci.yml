@@ -76,6 +76,8 @@ jobs:
             - 'basicswap/interface/stable/**'
             - 'basicswap/interface/arc/**'
             - 'basicswap/protocols/evm_xmr_swap_1.py'
+            - 'basicswap/protocols/evm_lazlock_swap_1.py'
+            - 'basicswap/util/ecdsa_adaptor.py'
             - 'tests/basicswap/test_eth.py'
             - 'tests/basicswap/test_evm_*.py'
             - 'tests/basicswap/util/anvil.py'
@@ -441,7 +443,7 @@ jobs:
         export PARTICL_BINDIR="$BIN_DIR/particl"
         export BITCOIN_BINDIR="$BIN_DIR/bitcoin"
         export XMR_BINDIR="$BIN_DIR/monero"
-        pytest tests/basicswap/test_eth.py tests/basicswap/test_evm_xmr.py
+        pytest tests/basicswap/test_eth.py tests/basicswap/test_evm_xmr.py tests/basicswap/test_evm_lazlock.py
         pytest -x tests/basicswap/test_evm_xmr_p2p.py
 
   test_coins:

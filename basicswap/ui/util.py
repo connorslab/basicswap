@@ -180,22 +180,38 @@ def listBidActions():
 def describeEvmXmrState(bid, offer, evm_swap, from_ticker, to_ticker) -> str:
     evm_is_from: bool = Coins(offer.coin_from) in evm_contract_coins
     evm = from_ticker if evm_is_from else to_ticker
-    xmr = to_ticker if evm_is_from else from_ticker
+    other = to_ticker if evm_is_from else from_ticker
     state = bid.state
+    if offer.swap_type == SwapTypes.EVM_CLTV_SWAP:
+        first, second = (evm, other) if evm_is_from else (other, evm)
+        if state == BidStates.BID_ACCEPTED:
+            return f"Bid accepted, waiting for the {first} lock"
+        if state == BidStates.XMR_SWAP_SCRIPT_COIN_LOCKED:
+            return f"{first} lock sent, waiting for it to confirm and the {second} lock"
+        if state in (
+            BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED,
+            BidStates.XMR_SWAP_LOCK_RELEASED,
+        ):
+            return f"Both locks sent, waiting for the {second if evm_is_from else evm} claim"
+        if state == BidStates.XMR_SWAP_SCRIPT_TX_REDEEMED:
+            return f"Secret revealed, waiting for the {evm if evm_is_from else other} claim"
+        return ""
     if state == BidStates.BID_ACCEPTED:
         return f"Bid accepted, waiting for the {evm} lock"
     if state == BidStates.XMR_SWAP_SCRIPT_COIN_LOCKED:
         if evm_swap is None or evm_swap.b_lock_tx_id is None:
-            return f"{evm} lock sent, waiting for the {xmr} lock"
-        return f"{xmr} lock sent, waiting for it to confirm and the {evm} lock to be released"
+            return f"{evm} lock sent, waiting for the {other} lock"
+        return f"{other} lock sent, waiting for it to confirm and the {evm} lock to be released"
     if state == BidStates.XMR_SWAP_NOSCRIPT_COIN_LOCKED:
         return f"Both locks confirmed, waiting for the {evm} side to release the {evm} lock"
     if state == BidStates.XMR_SWAP_LOCK_RELEASED:
-        return f"{evm} lock released, waiting for the {xmr} side to claim it"
+        return f"{evm} lock released, waiting for the {other} side to claim it"
     if state == BidStates.XMR_SWAP_SCRIPT_TX_REDEEMED:
-        return f"{evm} lock claimed, waiting for the {evm} side to spend the {xmr} lock"
+        return (
+            f"{evm} lock claimed, waiting for the {evm} side to spend the {other} lock"
+        )
     if state == BidStates.XMR_SWAP_NOSCRIPT_TX_REDEEMED:
-        return f"{xmr} lock spend tx sent, waiting for it to confirm in chain"
+        return f"{other} lock spend tx sent, waiting for it to confirm in chain"
     return ""
 
 
@@ -220,13 +236,21 @@ def addEvmXmrSwapData(
     data["coin_a_lock_refund_tx_est_final"] = "None"
     if evm_swap is None:
         return
-    if evm_swap.timeout1:
+    if getattr(evm_swap, "timeout1", None):
         data["evm_timeouts"] = [
             (f"{evm} lock refundable until (unless released)", evm_swap.timeout1),
             (f"{evm} lock claimable until", evm_swap.timeout2),
             (f"{evm} lock late refund until", evm_swap.timeout3),
             (f"{evm} lock claimable again from", evm_swap.timeout3),
         ]
+    elif getattr(evm_swap, "time_evm", None) or getattr(evm_swap, "time_script", None):
+        other = data["ticker_to" if evm_is_from else "ticker_from"]
+        timeouts = []
+        if getattr(evm_swap, "time_evm", None):
+            timeouts.append((f"{evm} LazLock refund opens after", evm_swap.time_evm))
+        if getattr(evm_swap, "time_script", None):
+            timeouts.append((f"{other} CLTV refund opens after", evm_swap.time_script))
+        data["evm_timeouts"] = timeouts
     if not show_txns:
         return
 
@@ -278,10 +302,10 @@ def addEvmXmrSwapData(
 
     if (
         ci_xmr.curve_type() == Curves.ed25519
-        and evm_swap.evm_kbv
-        and evm_swap.xmr_kbv
-        and evm_swap.evm_pkbs
-        and evm_swap.xmr_pkbs
+        and getattr(evm_swap, "evm_kbv", None)
+        and getattr(evm_swap, "xmr_kbv", None)
+        and getattr(evm_swap, "evm_pkbs", None)
+        and getattr(evm_swap, "xmr_pkbs", None)
     ):
         kbv, Kbs = evm_xmr_swap_1.sharedKeys(swap_client, ci_xmr, evm_swap)
         data["xmr_b_shared_address"] = ci_xmr.encodeSharedAddress(
@@ -316,9 +340,10 @@ def describeBid(
     reverse_bid: bool = swap_client.is_reverse_ads_bid(offer.coin_from, offer.coin_to)
     ci_leader = ci_to if reverse_bid else ci_from
     ci_follower = ci_from if reverse_bid else ci_to
-    if offer.swap_type == SwapTypes.EVM_XMR_SWAP and (
-        Coins(offer.coin_to) in evm_contract_coins
-    ):
+    if offer.swap_type in (
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ) and (Coins(offer.coin_to) in evm_contract_coins):
         ci_leader, ci_follower = ci_to, ci_from
 
     def bid_ticker(ci):
@@ -392,13 +417,20 @@ def describeBid(
             state_description = "Bid abandoned"
         elif bid.state == BidStates.BID_ERROR:
             state_description = "Bid error"
-    elif offer.swap_type == SwapTypes.EVM_XMR_SWAP and (
+    elif offer.swap_type in (
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ) and (
         evm_description := describeEvmXmrState(
             bid, offer, xmr_swap, from_ticker, to_ticker
         )
     ):
         state_description = evm_description
-    elif offer.swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
+    elif offer.swap_type in (
+        SwapTypes.XMR_SWAP,
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ):
         if bid.state == BidStates.BID_SENT:
             state_description = "Bid sent, waiting for offerer to accept"
         elif bid.state == BidStates.BID_RECEIVING:
@@ -547,7 +579,11 @@ def describeBid(
         "message_nets": bid.message_nets,
     }
 
-    if not for_api and offer.swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
+    if not for_api and offer.swap_type in (
+        SwapTypes.XMR_SWAP,
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ):
         data["bid_rate_inverse"] = (
             ci_from.format_amount(ci_from.make_int(ci_to.COIN() / bid_rate, r=1))
             if bid_rate > 0
@@ -713,7 +749,7 @@ def describeBid(
                     bid.participate_tx.tx_data
                 )
 
-    if offer.swap_type == SwapTypes.EVM_XMR_SWAP:
+    if offer.swap_type in (SwapTypes.EVM_XMR_SWAP, SwapTypes.EVM_CLTV_SWAP):
         addEvmXmrSwapData(
             swap_client, data, bid, offer, xmr_swap, show_txns, show_lock_transfers
         )

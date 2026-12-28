@@ -44,7 +44,7 @@ from basicswap.chainparams import (
     getCoinIdFromTicker,
 )
 from basicswap.oracles import getExchangeName
-from basicswap.protocols import evm_xmr_swap_1
+from basicswap.protocols import evm_lazlock_swap_1, evm_xmr_swap_1
 from basicswap.offer_tracking import (
     OfferTrackingModes,
     offerTrackingModeFromString,
@@ -77,6 +77,8 @@ def swap_type_from_string(str_swap_type: str) -> SwapTypes:
         return SwapTypes.XMR_SWAP
     elif str_swap_type == "evm_xmr_swap":
         return SwapTypes.EVM_XMR_SWAP
+    elif str_swap_type in ("evm_cltv_swap", "evm_lazlock_swap"):
+        return SwapTypes.EVM_CLTV_SWAP
     else:
         raise ValueError("Unknown swap type")
 
@@ -247,11 +249,21 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
         parsed_data.get("coin_from") in swap_client.evm_contract_coins
         or parsed_data.get("coin_to") in swap_client.evm_contract_coins
     ):
-        # EVM contract-escrow coins are only swappable via EVM_XMR_SWAP; force it
-        # regardless of any requested type (they have no other valid swap type).
-        page_data["swap_type"] = strSwapType(SwapTypes.EVM_XMR_SWAP)
+        requested = (
+            get_data_entry(form_data, "swap_type").lower()
+            if have_data_entry(form_data, "swap_type")
+            else ""
+        )
+        if requested in ("evm_cltv_swap", "evm_lazlock_swap"):
+            swap_type = SwapTypes.EVM_CLTV_SWAP
+        elif requested == "evm_xmr_swap":
+            swap_type = SwapTypes.EVM_XMR_SWAP
+        else:
+            swap_type = swap_client.defaultEvmSwapType(
+                parsed_data["coin_from"], parsed_data["coin_to"]
+            )
+        page_data["swap_type"] = strSwapType(swap_type)
         parsed_data["swap_type"] = page_data["swap_type"]
-        swap_type = SwapTypes.EVM_XMR_SWAP
     elif have_data_entry(form_data, "swap_type"):
         page_data["swap_type"] = get_data_entry(form_data, "swap_type")
         parsed_data["swap_type"] = page_data["swap_type"]
@@ -266,7 +278,11 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
         parsed_data["swap_type"] = strSwapType(SwapTypes.XMR_SWAP)
         swap_type = SwapTypes.XMR_SWAP
 
-    if swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
+    if swap_type in (
+        SwapTypes.XMR_SWAP,
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ):
         page_data["swap_style"] = "xmr"
     else:
         page_data["swap_style"] = "atomic"
@@ -363,7 +379,11 @@ def parseOfferFormData(swap_client, form_data, page_data, options={}):
 
                 from_fee_rate: int = ci_from.make_int(from_fee_override, r=1)
                 if parsed_data["coin_from"] in swap_client.evm_contract_coins:
-                    lock_spend_tx_fee: int = ci_from.estSwapFee()
+                    lock_spend_tx_fee: int = (
+                        ci_from.estLazLockSwapFee()
+                        if swap_type == SwapTypes.EVM_CLTV_SWAP
+                        else ci_from.estSwapFee()
+                    )
                 elif swap_client.is_coin_from_b_lock(coin_from, coin_to):
                     lock_spend_tx_fee = ci_from.feeForVSize(
                         from_fee_rate, ci_from.xmr_swap_b_lock_spend_tx_vsize()
@@ -412,7 +432,11 @@ def postNewOfferFromParsed(swap_client, parsed_data):
     ):
         swap_type = SwapTypes.XMR_SWAP
 
-    if swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP):
+    if swap_type in (
+        SwapTypes.XMR_SWAP,
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    ):
         # All coins capable of segwit should be capable of csv; EVM_XMR_SWAP
         # timing is enforced by the contract, not a script lock.
         lock_type = TxLockTypes.SEQUENCE_LOCK_TIME
@@ -1189,9 +1213,12 @@ def page_offer(self, url_split: list[str], post_string: str) -> bytes:
                 "max_lock_amount", data["coin_to_balance"]
             )
         elif coin_to_variant in swap_client.evm_contract_coins:
-            data["coin_to_balance"] = ci_to.format_amount(
-                max(0, evm_xmr_swap_1.evmSpendable(swap_client, coin_to_variant))
+            spendable_evm = (
+                evm_lazlock_swap_1.lazLockSpendable(swap_client, coin_to_variant)
+                if offer.swap_type == SwapTypes.EVM_CLTV_SWAP
+                else evm_xmr_swap_1.evmSpendable(swap_client, coin_to_variant)
             )
+            data["coin_to_balance"] = ci_to.format_amount(max(0, spendable_evm))
 
         bid_can_subfee: bool = True
         if offer.swap_type != SwapTypes.XMR_SWAP:

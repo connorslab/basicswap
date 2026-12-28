@@ -154,8 +154,10 @@ _EVM_XMR_TERMINAL_STATES = (
 
 def evmAddressInOpenSwaps(self, evm_coin, address: str, cursor) -> bool:
     """True while an unfinished bid's escrow is tied to address."""
+    from . import evm_lazlock_swap_1
+
     terminal: str = ", ".join(str(int(s)) for s in _EVM_XMR_TERMINAL_STATES)
-    return (
+    if (
         cursor.execute(
             "SELECT 1 FROM evm_xmr_swaps s JOIN bids b ON b.bid_id = s.bid_id "
             "WHERE s.evm_coin = :evm_coin "
@@ -164,6 +166,10 @@ def evmAddressInOpenSwaps(self, evm_coin, address: str, cursor) -> bool:
             {"evm_coin": int(evm_coin), "addr": address.lower()},
         ).fetchone()
         is not None
+    ):
+        return True
+    return evm_lazlock_swap_1.evmAddressInOpenLazLockSwaps(
+        self, evm_coin, address, cursor
     )
 
 
@@ -368,6 +374,11 @@ def evmFree(self, evm_coin, exclude_bid: bytes = None) -> int:
     finally:
         if cursor is not None:
             self.closeDB(cursor, commit=False)
+    from . import evm_lazlock_swap_1
+
+    free -= evm_lazlock_swap_1.openLazLockNativeCommitted(
+        self, evm_coin, exclude_bid, gas_price=gas_price
+    )
     return free
 
 

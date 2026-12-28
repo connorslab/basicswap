@@ -18,6 +18,7 @@ BID_DELETES = (
     "DELETE FROM history WHERE history.concept_type = :bid_type_ind AND history.concept_id IN ({bids})",
     "DELETE FROM xmr_swaps WHERE xmr_swaps.bid_id IN ({bids})",
     "DELETE FROM evm_xmr_swaps WHERE evm_xmr_swaps.bid_id IN ({bids})",
+    "DELETE FROM evm_lazlock_swaps WHERE evm_lazlock_swaps.bid_id IN ({bids})",
     "DELETE FROM actions WHERE actions.linked_id IN ({bids})",
     "DELETE FROM addresspool WHERE addresspool.bid_id IN ({bids})",
     "DELETE FROM xmr_split_data WHERE xmr_split_data.bid_id IN ({bids})",

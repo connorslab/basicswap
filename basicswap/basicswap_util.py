@@ -81,6 +81,12 @@ class MessageTypes(IntEnum):
     EVM_XMR_BID_ACCEPT_LF = auto()
     EVM_XMR_LOCK = auto()
 
+    EVM_LAZLOCK_BID_FL = auto()
+    EVM_LAZLOCK_BID_ACCEPT_LF = auto()
+    EVM_LAZLOCK_EVM_LOCK = auto()
+    EVM_LAZLOCK_SCRIPT_LOCK = auto()
+    EVM_LAZLOCK_DECLINE = auto()
+
 
 class AddressTypes(IntEnum):
     OFFER = auto()
@@ -100,6 +106,8 @@ class SwapTypes(IntEnum):
     XMR_BCH_SWAP = auto()
     EVM_XMR_SWAP = auto()
     GLUE_SWAP = auto()
+    EVM_CLTV_SWAP = auto()
+    EVM_LAZLOCK_SWAP = EVM_CLTV_SWAP
 
 
 class OfferStates(IntEnum):
@@ -228,6 +236,16 @@ class ActionTypes(IntEnum):
     SPEND_GS_SWAP_LOCK_REFUND_TX = auto()
     WATCH_GS_MERCY_TX = auto()
     CHECK_GS_BRIDGED_LOCK_TX_B = auto()
+
+    ACCEPT_EVM_LAZLOCK_BID = auto()
+    SEND_EVM_LAZLOCK = auto()
+    SEND_SCRIPT_CLTV_LOCK = auto()
+    CLAIM_EVM_LAZLOCK = auto()
+    CLAIM_SCRIPT_CLTV_LOCK = auto()
+    REFUND_EVM_LAZLOCK = auto()
+    REFUND_SCRIPT_CLTV_LOCK = auto()
+    DECLINE_EVM_LAZLOCK = auto()
+    SEND_EVM_LAZLOCK_DRIP = auto()
 
 
 class EventLogTypes(IntEnum):
@@ -548,7 +566,7 @@ def bidStatesForSwapType(swap_type):
         specific = _SELLER_FIRST_BID_STATES
     elif swap_type == SwapTypes.XMR_SWAP:
         specific = _XMR_SWAP_BID_STATES
-    elif swap_type == SwapTypes.EVM_XMR_SWAP:
+    elif swap_type in (SwapTypes.EVM_XMR_SWAP, SwapTypes.EVM_CLTV_SWAP):
         specific = _EVM_XMR_SWAP_BID_STATES
     else:
         return list(BidStates)
@@ -812,6 +830,8 @@ def strSwapType(swap_type) -> str:
         return "xmr_swap"
     if swap_type == SwapTypes.EVM_XMR_SWAP:
         return "evm_xmr_swap"
+    if swap_type == SwapTypes.EVM_CLTV_SWAP:
+        return "evm_cltv_swap"
     return None
 
 
@@ -822,6 +842,8 @@ def strSwapDesc(swap_type) -> str:
         return "Adaptor Sig"
     if swap_type == SwapTypes.EVM_XMR_SWAP:
         return "Contract Escrow"
+    if swap_type == SwapTypes.EVM_CLTV_SWAP:
+        return "LazLock CLTV"
     return None
 
 

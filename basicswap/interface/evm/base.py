@@ -17,6 +17,7 @@ only their identity: coin_type(), ticker_str(), COIN() and per-network
 chainparams.  Everything else here is chain-agnostic.
 """
 
+import hashlib
 import http.client
 import json
 import logging
@@ -46,6 +47,7 @@ from basicswap.interface.evm.rpc import (
     RpcError,
     gas_limit_for,
 )
+from basicswap.interface.evm.lazlock import LazLockContract
 from basicswap.interface.evm.swapcreator import SwapContract, SwapCreator
 from basicswap.interface.evm.swapfactory import SwapFactory
 from basicswap.util import TemporaryError
@@ -106,6 +108,12 @@ class EVMInterface(CoinInterface):
 
     # Amounts in BasicSwap are 8-decimal so they fit SQLite and message ints
     WEI_PER_UNIT = 10**10
+    _lazlock_address = None
+    _lazlock_token = None
+    _lazlock_token_decimals = None
+    _lazlock_token_is_native = False
+    _lazlock_code_sha256 = None
+    _lazlock_contract = None
 
     @staticmethod
     def exp() -> int:
@@ -137,6 +145,27 @@ class EVMInterface(CoinInterface):
         self._contract_address = coin_settings.get(
             "contract_address", self._deployment.get("address")
         )
+        self._lazlock_deployment = (
+            self.chainparams().get("lazlock", {}).get(self._chain_id, {})
+        )
+        self._lazlock_address = coin_settings.get(
+            "lazlock_address", self._lazlock_deployment.get("address")
+        )
+        self._lazlock_token = coin_settings.get(
+            "lazlock_token", self._lazlock_deployment.get("token")
+        )
+        self._lazlock_token_decimals = coin_settings.get(
+            "lazlock_token_decimals", self._lazlock_deployment.get("token_decimals")
+        )
+        self._lazlock_token_is_native: bool = bool(
+            coin_settings.get(
+                "lazlock_token_is_native",
+                self._lazlock_deployment.get("token_is_native", False),
+            )
+        )
+        self._lazlock_code_sha256 = coin_settings.get(
+            "lazlock_code_sha256", self._lazlock_deployment.get("code_sha256")
+        )
 
         rpchost = coin_settings.get("rpchost", "127.0.0.1")
         rpcport = coin_settings.get("rpcport", self.chainparams_network()["rpcport"])
@@ -152,6 +181,7 @@ class EVMInterface(CoinInterface):
         self._account = None
         self._account_index: int = coin_settings.get("account", 0)
         self._contract = None
+        self._lazlock_contract = None
 
     # --- connection ---
 
@@ -262,6 +292,111 @@ class EVMInterface(CoinInterface):
             self._contract = contract
         return self._contract
 
+    def hasLazLock(self) -> bool:
+        return bool(self._lazlock_address and self._lazlock_token)
+
+    def lazLockTokenIsNative(self) -> bool:
+        return self._lazlock_token_is_native
+
+    def getLazLockAddress(self) -> str:
+        if not self._lazlock_address:
+            raise ValueError("No LazLock contract address configured")
+        return to_checksum_address(self._lazlock_address)
+
+    def getLazLockToken(self) -> str:
+        if not self._lazlock_token:
+            raise ValueError("No LazLock token address configured")
+        return to_checksum_address(self._lazlock_token)
+
+    def usesLazLock(self, contract_address: str, token_address: str) -> bool:
+        return (
+            self.hasLazLock()
+            and bool(contract_address)
+            and bool(token_address)
+            and contract_address.lower() == self._lazlock_address.lower()
+            and token_address.lower() == self._lazlock_token.lower()
+        )
+
+    def getLazLockContract(self, address=None) -> LazLockContract:
+        """Verified LazLockContract instance at address (runtime SHA-256 checked when pinned)."""
+        address = to_checksum_address(address or self.getLazLockAddress())
+        if self._lazlock_contract is None or self._lazlock_contract.address != address:
+            code: bytes = self.rpc.get_code(address)
+            if not code:
+                raise ValueError(f"No LazLock contract code at {address}")
+            if (
+                self._lazlock_code_sha256
+                and self._lazlock_address
+                and address.lower() == self._lazlock_address.lower()
+            ):
+                actual_sha256: str = hashlib.sha256(code).hexdigest()
+                if actual_sha256 != self._lazlock_code_sha256.lower():
+                    raise ValueError(
+                        f"LazLock runtime SHA-256 mismatch at {address}: {actual_sha256}"
+                    )
+            contract = LazLockContract(self.rpc, address, chain_id=self._chain_id)
+            if not contract.verifies_contract():
+                raise ValueError(
+                    f"LazLockContract at {address} fails its on-chain verification"
+                )
+            self._lazlock_contract = contract
+        return self._lazlock_contract
+
+    def lazLockTokenDecimals(self) -> int:
+        if self._lazlock_token_decimals is None:
+            self._lazlock_token_decimals = self.getLazLockContract().token_decimals(
+                self.getLazLockToken()
+            )
+        return int(self._lazlock_token_decimals)
+
+    def toLazLockUnits(self, amount: int) -> int:
+        """Convert 8-decimal internal BasicSwap coin units to LazLock ERC-20 token units.
+
+        Rejects sub-unit dust (e.g. sub-micro amounts on 6-decimal Arc USDC) so
+        on-chain escrow amounts always match agreed BasicSwap amounts exactly.
+        """
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ValueError(f"Invalid {self.coin_name()} LazLock amount: {amount!r}")
+        exp: int = self.exp()
+        decimals: int = self.lazLockTokenDecimals()
+        if decimals <= exp:
+            scale: int = 10 ** (exp - decimals)
+            if amount % scale != 0:
+                raise ValueError(
+                    f"{self.coin_name()} amount {amount} has sub-token dust "
+                    f"(must be a multiple of {scale} for {decimals}-decimal token)"
+                )
+            return amount // scale
+        return amount * (10 ** (decimals - exp))
+
+    def fromLazLockUnits(self, token_amount: int, *, truncate: bool = False) -> int:
+        """Convert LazLock ERC-20 token units to 8-decimal BasicSwap coin units."""
+        if (
+            isinstance(token_amount, bool)
+            or not isinstance(token_amount, int)
+            or token_amount < 0
+        ):
+            raise ValueError(
+                f"Invalid {self.coin_name()} token amount: {token_amount!r}"
+            )
+        exp: int = self.exp()
+        decimals: int = self.lazLockTokenDecimals()
+        if decimals <= exp:
+            return token_amount * (10 ** (exp - decimals))
+        scale: int = 10 ** (decimals - exp)
+        if not truncate and token_amount % scale != 0:
+            raise ValueError(
+                f"{self.coin_name()} token amount {token_amount} is not representable "
+                f"in {exp}-decimal BasicSwap units"
+            )
+        return token_amount // scale
+
+    def getLazLockTokenBalance(self, address: str = None) -> int:
+        """Spendable LazLock ERC-20 token balance in 8-decimal BasicSwap units."""
+        who = self.account.address if address is None else to_checksum_address(address)
+        raw = self.getLazLockContract().token_balance(self.getLazLockToken(), who)
+        return self.fromLazLockUnits(raw, truncate=True)
+
     def isBlocked(self, address: str) -> bool:
         """On the chain's issuer blocklist; False on chains without one."""
         if self._blocklist is None:
@@ -291,12 +426,14 @@ class EVMInterface(CoinInterface):
         self._rpc_url = rpc_url
         self._rpc = None
         self._contract = None
+        self._lazlock_contract = None
 
     def setNodes(self, nodes, auto_select: bool) -> None:
         self._nodes = normaliseNodes(nodes)
         self._auto_select = auto_select
         self._rpc = None
         self._contract = None
+        self._lazlock_contract = None
 
     # --- wallet / account ---
 
@@ -584,6 +721,49 @@ class EVMInterface(CoinInterface):
         wei: int = gas * gas_price
         if drip:
             wei += self.WITHDRAW_GAS * gas_price + self.dripGasCost(gas_price)
+        return self.fromWei(wei, round_up=True)
+
+    def lazLockDripGasCost(self, base_fee: int = None) -> int:
+        """Wei a LazLock claim must hold once base fee rises DRIP_BASE_FEE_RISE_BLOCKS."""
+        tip: int = 0
+        if base_fee is None:
+            base_fee, tip = self.rpc.base_and_tip()
+        n: int = self.DRIP_BASE_FEE_RISE_BLOCKS
+        max_fee: int = self.rpc.cap_fee(2 * base_fee * 9**n // 8**n + tip)
+        return gas_limit_for(LazLockContract.CLAIM_GAS) * max_fee
+
+    def lazLockRefundReserve(self, gas_price: int = None) -> int:
+        """Coin units kept back per open LazLock swap where we are the EVM payer."""
+        if gas_price is None:
+            gas_price = self.rpc.gas_price()
+        price: int = max(
+            gas_price * self.REFUND_RESERVE_PRICE_MULTIPLE,
+            self._max_fee_per_gas or 0,
+        )
+        return self.fromWei(LazLockContract.REFUND_GAS * price, round_up=True)
+
+    def estLazLockClaimFee(self) -> int:
+        """Gas fee to claim a LazLock escrow, in coin units."""
+        return self.fromWei(
+            LazLockContract.CLAIM_GAS * self.rpc.gas_price(), round_up=True
+        )
+
+    def estLazLockSwapFee(
+        self,
+        approve: bool = True,
+        lock: bool = True,
+        drip: bool = True,
+        gas_price: int = None,
+    ) -> int:
+        """Gas fee the EVM payer spends on a completed LazLock swap."""
+        if gas_price is None:
+            gas_price = self.rpc.gas_price()
+        gas: int = (LazLockContract.APPROVE_GAS if approve else 0) + (
+            LazLockContract.LOCK_GAS if lock else 0
+        )
+        wei: int = gas * gas_price
+        if drip:
+            wei += self.WITHDRAW_GAS * gas_price + self.lazLockDripGasCost(gas_price)
         return self.fromWei(wei, round_up=True)
 
     def toWei(self, amount: int) -> int:

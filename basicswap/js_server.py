@@ -982,7 +982,10 @@ def js_bids(self, url_split, post_string: str, is_json: bool) -> bytes:
                 extra_options["bypass_fee_validation"] = toBool(
                     get_data_entry(post_data, "bypass_fee_checks")
                 )
-            if offer.swap_type == SwapTypes.EVM_XMR_SWAP and (
+            if offer.swap_type in (
+                SwapTypes.EVM_XMR_SWAP,
+                SwapTypes.EVM_CLTV_SWAP,
+            ) and (
                 have_data_entry(post_data, "destination_address")
                 or have_data_entry(post_data, "destination_script")
             ):
@@ -1309,9 +1312,21 @@ def js_offer_fee_estimate(self, url_split, post_string, is_json) -> bytes:
             return bytes(json.dumps(rv), "UTF-8")
         if coin_from in swap_client.evm_contract_coins:
             # fee is what each open swap holds back: its fees and refund reserve
+            use_lazlock: bool = (
+                swap_client.defaultEvmSwapType(coin_from, coin_to)
+                == SwapTypes.EVM_CLTV_SWAP
+            )
             gas_price: int = ci_from.rpc.gas_price()
-            swap_fee: int = ci_from.estSwapFee(gas_price=gas_price)
-            refund_reserve: int = ci_from.refundReserve(gas_price)
+            swap_fee: int = (
+                ci_from.estLazLockSwapFee(gas_price=gas_price)
+                if use_lazlock
+                else ci_from.estSwapFee(gas_price=gas_price)
+            )
+            refund_reserve: int = (
+                ci_from.lazLockRefundReserve(gas_price)
+                if use_lazlock
+                else ci_from.refundReserve(gas_price)
+            )
             rv["swap_fee"] = ci_from.format_amount(swap_fee)
             rv["refund_reserve"] = ci_from.format_amount(refund_reserve)
             rv["fee"] = ci_from.format_amount(swap_fee + refund_reserve)

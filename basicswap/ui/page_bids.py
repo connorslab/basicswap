@@ -168,7 +168,11 @@ def page_bid(self, url_split, post_string):
             (-1, "None"),
         ] + listBidActions()
 
-    is_ads: bool = offer.swap_type in (SwapTypes.XMR_SWAP, SwapTypes.EVM_XMR_SWAP)
+    is_ads: bool = offer.swap_type in (
+        SwapTypes.XMR_SWAP,
+        SwapTypes.EVM_XMR_SWAP,
+        SwapTypes.EVM_CLTV_SWAP,
+    )
     if is_ads:
         data["activity"] = sorted(
             [(at, True, desc) for at, desc in old_states]

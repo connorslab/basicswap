@@ -77,6 +77,7 @@ xmr_based_coins = (Coins.XMR, Coins.WOW)
 electrum_coins = (Coins.BTC, Coins.LTC, Coins.BTCB2)
 
 evm_contract_coins = (Coins.ETH, Coins.STABLE, Coins.ARC)
+evm_cltv_coins = (Coins.BTC, Coins.LTC, Coins.NMC, Coins.BTCB2)
 
 
 chainparams = {

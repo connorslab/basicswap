@@ -4,7 +4,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
-"""The swap contracts' ABIs hold only static types, so the ABI codec refuses any other."""
+"""ABI and RLP codec for the swap contracts (static types, tuples and dynamic bytes)."""
 
 import re
 
@@ -113,9 +113,19 @@ def _uint_bits(t: str) -> int:
     return bits
 
 
-def _static_words(t: str) -> int:
+def _is_dynamic(t: str) -> bool:
+    if t == "bytes":
+        return True
     if t.startswith("(") and t.endswith(")"):
-        return sum(_static_words(m) for m in _split_tuple(t))
+        return any(_is_dynamic(m) for m in _split_tuple(t))
+    return False
+
+
+def _head_words(t: str) -> int:
+    if _is_dynamic(t):
+        return 1
+    if t.startswith("(") and t.endswith(")"):
+        return sum(_head_words(m) for m in _split_tuple(t))
     if t in ("address", "bool", "bytes32") or re.fullmatch(r"uint\d*", t):
         if t.startswith("uint"):
             _uint_bits(t)
@@ -123,12 +133,12 @@ def _static_words(t: str) -> int:
     raise ValueError(f"Unsupported ABI type {t}")
 
 
-def _encode_one(t: str, value) -> bytes:
+def _encode_static(t: str, value) -> bytes:
     if t.startswith("("):
         members = _split_tuple(t)
         if len(members) != len(value):
             raise ValueError(f"{t} takes {len(members)} values, not {len(value)}")
-        return b"".join(_encode_one(m, v) for m, v in zip(members, value))
+        return _encode_tuple(members, value)
     if t == "address":
         if not is_address(value):
             raise ValueError(f"Invalid address: {value!r}")
@@ -152,21 +162,51 @@ def _encode_one(t: str, value) -> bytes:
     return value.to_bytes(32, "big")
 
 
+def _encode_dynamic(t: str, value) -> bytes:
+    if t == "bytes":
+        if not isinstance(value, (bytes, bytearray)):
+            raise ValueError("bytes value must be bytes")
+        raw = bytes(value)
+        pad = (-len(raw)) % 32
+        return len(raw).to_bytes(32, "big") + raw + bytes(pad)
+    if t.startswith("("):
+        members = _split_tuple(t)
+        if len(members) != len(value):
+            raise ValueError(f"{t} takes {len(members)} values, not {len(value)}")
+        return _encode_tuple(members, value)
+    raise ValueError(f"Unsupported dynamic ABI type {t}")
+
+
+def _encode_tuple(types: list, values) -> bytes:
+    head_size: int = 32 * sum(_head_words(t) for t in types)
+    heads = []
+    tails = []
+    tail_len: int = 0
+    for t, v in zip(types, values):
+        if _is_dynamic(t):
+            encoded_tail = _encode_dynamic(t, v)
+            heads.append((head_size + tail_len).to_bytes(32, "big"))
+            tails.append(encoded_tail)
+            tail_len += len(encoded_tail)
+        else:
+            heads.append(_encode_static(t, v))
+    return b"".join(heads) + b"".join(tails)
+
+
 def abi_encode(types: list, values) -> bytes:
     if len(types) != len(values):
         raise ValueError(f"{len(types)} types for {len(values)} values")
     for t in types:
-        _static_words(t)
-    return b"".join(_encode_one(t, v) for t, v in zip(types, values))
+        _head_words(t)
+    return _encode_tuple(types, values)
 
 
-def _decode_one(t: str, data: bytes, offset: int):
+def _decode_static(t: str, data: bytes, offset: int):
     if t.startswith("("):
-        values = []
-        for m in _split_tuple(t):
-            v, offset = _decode_one(m, data, offset)
-            values.append(v)
-        return tuple(values), offset
+        members = _split_tuple(t)
+        return _decode_tuple(members, data, offset), offset + 32 * sum(
+            _head_words(m) for m in members
+        )
     word: bytes = data[offset : offset + 32]
     offset += 32
     if t == "bytes32":
@@ -185,19 +225,47 @@ def _decode_one(t: str, data: bytes, offset: int):
     return n, offset
 
 
+def _decode_dynamic(t: str, data: bytes, pos: int):
+    if t == "bytes":
+        if pos + 32 > len(data):
+            raise AbiDataTooShort("Too few bytes to decode dynamic length")
+        length: int = int.from_bytes(data[pos : pos + 32], "big")
+        padded: int = ((length + 31) // 32) * 32
+        if pos + 32 + padded > len(data):
+            raise AbiDataTooShort("Too few bytes to decode dynamic bytes")
+        raw = data[pos + 32 : pos + 32 + length]
+        if any(data[pos + 32 + length : pos + 32 + padded]):
+            raise ValueError("bytes tail has non-zero padding")
+        return raw
+    if t.startswith("("):
+        return _decode_tuple(_split_tuple(t), data, pos)
+    raise ValueError(f"Unsupported dynamic ABI type {t}")
+
+
 class AbiDataTooShort(ValueError):
     """Fewer bytes than the types need."""
 
 
+def _decode_tuple(types: list, data: bytes, base: int) -> tuple:
+    head_bytes: int = 32 * sum(_head_words(t) for t in types)
+    if base + head_bytes > len(data):
+        raise AbiDataTooShort("Too few bytes to decode")
+    values = []
+    offset: int = base
+    for t in types:
+        if _is_dynamic(t):
+            rel: int = int.from_bytes(data[offset : offset + 32], "big")
+            offset += 32
+            values.append(_decode_dynamic(t, data, base + rel))
+        else:
+            v, offset = _decode_static(t, data, offset)
+            values.append(v)
+    return tuple(values)
+
+
 def abi_decode(types: list, data: bytes) -> tuple:
     data = bytes(data)
-    if len(data) < 32 * sum(_static_words(t) for t in types):
-        raise AbiDataTooShort("Too few bytes to decode")
-    values, offset = [], 0
-    for t in types:
-        v, offset = _decode_one(t, data, offset)
-        values.append(v)
-    return tuple(values)
+    return _decode_tuple(types, data, 0)
 
 
 def _rlp_length(length: int, short_base: int) -> bytes:

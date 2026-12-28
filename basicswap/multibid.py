@@ -36,7 +36,7 @@ from .bidplanner import (
     REASON_NOT_PICKED,
     REASON_OVER_LIMIT,
 )
-from .protocols import evm_xmr_swap_1
+from .protocols import evm_lazlock_swap_1, evm_xmr_swap_1
 from .util import ensure, zeroIfNone
 
 ANCHOR_MARKET: str = "market"
@@ -291,9 +291,15 @@ class FeeReserve:
         return spend + self.for_offers(offer_ids, spend) <= balance
 
 
+def _uses_lazlock_ci(ci) -> bool:
+    return bool(getattr(ci, "hasLazLock", lambda: False)())
+
+
 def spendable_balance(swap_client, ci) -> int:
     """For an EVM coin, less what open EVM-side swaps still need."""
     if ci.coin_type() in swap_client.evm_contract_coins:
+        if _uses_lazlock_ci(ci):
+            return evm_lazlock_swap_1.lazLockSpendable(swap_client, ci.coin_type())
         return evm_xmr_swap_1.evmFree(swap_client, ci.coin_type())
     return ci.getSpendableBalance()
 
@@ -304,7 +310,16 @@ def plan_fee_reserve(swap_client, ci, offer_ids, splits: bool) -> FeeReserve:
     inputs are priced at the highest of those rates. An EVM coin pays each
     leg's escrow gas from one account."""
     if ci.coin_type() in swap_client.evm_contract_coins:
-        fee: int = evm_xmr_swap_1.evmSwapNeeds(ci)
+        has_lz: bool = _uses_lazlock_ci(ci)
+        fee: int = (
+            0
+            if has_lz and not ci.lazLockTokenIsNative()
+            else (
+                evm_lazlock_swap_1.lazLockGasNeeds(ci)
+                if has_lz
+                else evm_xmr_swap_1.evmSwapNeeds(ci)
+            )
+        )
         return FeeReserve({offer_id: fee for offer_id in offer_ids})
     if ci.coin_type() in swap_client.xmr_based_coins:
         return FeeReserve({}, locks_fee=ci.estLockTxsFee, max_locks=ci.estMaxLockAmount)
@@ -397,10 +412,21 @@ def redeem_fees_by_offer(swap_client, coin_from, coin_to, ci_from, candidates) -
     actually pay. EVM offers pay the claim's gas, or sweep the other coin's
     lock at the live rate."""
     if isEvmPair(swap_client, coin_from, coin_to):
+        evm_c = coin_from if coin_from in swap_client.evm_contract_coins else coin_to
+        other_c = coin_to if evm_c == coin_from else coin_from
+        use_lazlock: bool = other_c in getattr(
+            swap_client, "evm_cltv_coins", ()
+        ) and _uses_lazlock_ci(swap_client.ci(evm_c))
         if coin_from in swap_client.evm_contract_coins:
-            fee: int = ci_from.estClaimFee()
+            fee: int = (
+                ci_from.estLazLockClaimFee() if use_lazlock else ci_from.estClaimFee()
+            )
         else:
-            fee = evm_xmr_swap_1.lockSweepFee(swap_client, ci_from)
+            fee = (
+                evm_lazlock_swap_1.scriptClaimFee(ci_from)
+                if use_lazlock
+                else evm_xmr_swap_1.lockSweepFee(swap_client, ci_from)
+            )
         return {c.offer_id: fee for c in candidates}
     if swap_client.is_reverse_ads_bid(coin_from, coin_to):
         b_lock_spend_vsize: int = ci_from.xmr_swap_b_lock_spend_tx_vsize()

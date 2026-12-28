@@ -50,6 +50,17 @@ params = {
         5042002: "0x3600000000000000000000000000000000000000",
     },
     "blocklist_function": "isBlacklisted(address)",
+    # LazLock.sol token escrow for EVM<->CLTV adaptor-signature swaps.
+    # Arc's 0x3600... precompile exposes 6-decimal USDC over the 18-decimal native balance.
+    "lazlock": {
+        5042: {  # mainnet
+            "address": "0xba4f42E2f13671289b89b8ffc07307Ba197B76C9",
+            "code_sha256": "7d639c1a416089dd1fffa8635e4b08c97b6139e21e97f0ef141c6accbfd6208d",
+            "token": "0x3600000000000000000000000000000000000000",
+            "token_decimals": 6,
+            "token_is_native": True,
+        },
+    },
     "mainnet": {
         "rpcport": 0,
         "chain_id": 5042,
